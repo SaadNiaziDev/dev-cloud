@@ -114,6 +114,22 @@
         for (int wait = 0; wait < 14; wait++) [self.steps addObject:^{}];
         [self.steps addObject:^{ [self capture:@"setup-done"]; }];
         [self.steps addObject:^{
+            [page setValue:@[@{@"app": @"zsh", @"path": @".zshrc", @"content": [NSData data]},
+                             @{@"app": @"cursor", @"path": @"Library/Application Support/Cursor/User/settings.json", @"content": [NSData data]},
+                             @{@"app": @"custom", @"path": @".config/mise/config.toml", @"content": [NSData data]}] forKey:@"settings"];
+            [page setValue:@1001 forKey:@"version"];
+            [page reload];
+            NSScrollView *scroll = [page valueForKey:@"scroll"];
+            [scroll.documentView scrollPoint:NSMakePoint(0, NSMaxY([scroll.documentView bounds]))];
+        }];
+        [self.steps addObject:^{ [self capture:@"setup-settings"]; }];
+        [self.steps addObject:^{
+            [NSUserDefaults.standardUserDefaults setObject:@[@"zsh", @"cursor"] forKey:@"DevCloudSettingsApps"];
+            [self.controller showPage:PageBackup];
+        }];
+        [self.steps addObject:^{}];
+        [self.steps addObject:^{ [self capture:@"backup-settings"]; }];
+        [self.steps addObject:^{
             [CloudAccount.shared setValue:@(CloudSignedOut) forKey:@"state"];
             [CloudAccount.shared setValue:nil forKey:@"errorMessage"];
             self.welcome = [[SignInWindowController alloc] initWithAccount:CloudAccount.shared];

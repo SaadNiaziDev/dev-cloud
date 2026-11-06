@@ -27,6 +27,7 @@ A new Mac takes a day of remembering: which Node versions, which Python, that on
 | **Understand** | See versions, where each tool came from, and when two installations fight over your `PATH`. |
 | **Track** | Opt in to monitoring from the menu bar. DevCloud records every install, upgrade and removal, and lets you save and compare snapshots. |
 | **Back up** | Keep an off-device copy of your tool list in your account, so it survives a lost or broken Mac. |
+| **Settings files** | Choose which apps’ settings to keep: shells, git, VS Code, Cursor, Zed, Neovim, terminals and more, or add any text file. They’re encrypted on your Mac with a password only you know. |
 | **Set up a new Mac** | Sign in on the new Mac, pick your backup, tick what you want, and DevCloud installs it with Homebrew. |
 
 ## Move to a new Mac
@@ -40,7 +41,9 @@ A new Mac takes a day of remembering: which Node versions, which Python, that on
 3. Untick anything you don't want and choose **Install**. DevCloud shows what is already on this Mac, installs the rest with Homebrew, and marks each item as installed or not.
 4. Copy the **Finish in Terminal** commands for things Homebrew doesn't manage, such as `nvm install 22.11.0` or Cursor extensions.
 
-Homebrew installs its current versions, not necessarily the ones you had. Apps that ask for your password, and formulae from third-party taps, may need installing from Terminal; **Show Log** says why. Prefer to run it yourself? **Save Setup File…** gives you a `Brewfile` for `brew bundle`. Configuration files, dotfiles and secrets are not included.
+To bring your settings too, choose apps under **Backup → Settings files** and set a password on the old Mac. On the new Mac, **Set Up Mac → Unlock…** asks for that password and restores the files you pick; anything they replace is kept beside them.
+
+Homebrew installs its current versions, not necessarily the ones you had. Apps that ask for your password, and formulae from third-party taps, may need installing from Terminal; **Show Log** says why. Prefer to run it yourself? **Save Setup File…** gives you a `Brewfile` for `brew bundle`. Keys, tokens and password files are never included.
 
 ## Install
 
@@ -56,7 +59,7 @@ The preview is not notarized yet, so macOS blocks the first launch. Open it once
 
 ## Not ready yet
 
-DevCloud does not back up configuration files, dotfiles or secrets, and installs nothing without your approval. Cloud backups are not end-to-end encrypted. Keep your own backups too.
+DevCloud never backs up keys, tokens or password files, and installs nothing without your approval. Settings files are end-to-end encrypted with your password; the tool list itself is protected by the server but not end-to-end encrypted. Keep your own backups too.
 
 ## Build from source
 

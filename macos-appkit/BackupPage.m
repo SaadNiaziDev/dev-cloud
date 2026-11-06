@@ -1,6 +1,7 @@
 #import "Pages.h"
 #import "CloudAccount.h"
 #import "CloudAccountPanel.h"
+#import "SettingsBackupPanel.h"
 #import "RecoveryPlan.h"
 
 @implementation BackupPage {
@@ -137,6 +138,7 @@
     }
     [sections addObject:list];
     __weak BackupPage *weakSelf = self;
+    [sections addObject:[[SettingsBackupPanel alloc] initWithNotice:^(NSString *title, NSString *detail) { [weakSelf.host toast:title detail:detail]; }]];
     [sections addObject:[[CloudAccountPanel alloc] initWithAccount:_account notice:^(NSString *title, NSString *detail) {
         [weakSelf.host toast:title detail:detail];
     }]];

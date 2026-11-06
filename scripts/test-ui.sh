@@ -60,6 +60,7 @@ PY
     DEVCLOUD_UI_FIXTURE="$fixture" \
     DEVCLOUD_UI_ROOTS="$roots" \
     DEVCLOUD_TOOL_ICONS_DIR="$ROOT_DIR/resources/tool-icons" \
+    DEVCLOUD_SETTINGS_CATALOG="$ROOT_DIR/resources/settings-catalog.json" \
     DEVCLOUD_UI_MODE="$fixture" \
     DEVCLOUD_UI_OUT="$OUT/$fixture" \
         perl -e 'alarm shift; exec @ARGV' 300 "$OUT/DevCloud-UI" > "$OUT/$fixture.log" 2>&1

@@ -1,0 +1,42 @@
+{
+  "version": 1,
+  "apps": [
+    {"id": "zsh", "name": "Zsh", "group": "Shell", "files": [".zshrc", ".zprofile", ".zshenv", ".zlogin", ".p10k.zsh"]},
+    {"id": "bash", "name": "Bash", "group": "Shell", "files": [".bashrc", ".bash_profile", ".profile", ".inputrc"]},
+    {"id": "fish", "name": "Fish", "group": "Shell", "files": [".config/fish/config.fish"],
+     "folders": [{"path": ".config/fish/functions", "suffixes": [".fish"]}, {"path": ".config/fish/conf.d", "suffixes": [".fish"]}]},
+    {"id": "starship", "name": "Starship", "group": "Shell", "files": [".config/starship.toml"]},
+    {"id": "tmux", "name": "tmux", "group": "Shell", "files": [".tmux.conf", ".config/tmux/tmux.conf"]},
+
+    {"id": "git", "name": "Git", "group": "Command line", "files": [".gitconfig", ".gitignore_global", ".gitmessage", ".config/git/config", ".config/git/ignore"]},
+    {"id": "gh", "name": "GitHub CLI", "group": "Command line", "files": [".config/gh/config.yml"]},
+    {"id": "ssh", "name": "SSH client config", "group": "Command line", "files": [".ssh/config"]},
+
+    {"id": "vscode", "name": "VS Code", "group": "Editor",
+     "files": ["Library/Application Support/Code/User/settings.json", "Library/Application Support/Code/User/keybindings.json"],
+     "folders": [{"path": "Library/Application Support/Code/User/snippets", "suffixes": [".json", ".code-snippets"]}]},
+    {"id": "cursor", "name": "Cursor", "group": "Editor",
+     "files": ["Library/Application Support/Cursor/User/settings.json", "Library/Application Support/Cursor/User/keybindings.json"],
+     "folders": [{"path": "Library/Application Support/Cursor/User/snippets", "suffixes": [".json", ".code-snippets"]}]},
+    {"id": "windsurf", "name": "Windsurf", "group": "Editor",
+     "files": ["Library/Application Support/Windsurf/User/settings.json", "Library/Application Support/Windsurf/User/keybindings.json"],
+     "folders": [{"path": "Library/Application Support/Windsurf/User/snippets", "suffixes": [".json", ".code-snippets"]}]},
+    {"id": "vscodium", "name": "VSCodium", "group": "Editor",
+     "files": ["Library/Application Support/VSCodium/User/settings.json", "Library/Application Support/VSCodium/User/keybindings.json"],
+     "folders": [{"path": "Library/Application Support/VSCodium/User/snippets", "suffixes": [".json", ".code-snippets"]}]},
+    {"id": "zed", "name": "Zed", "group": "Editor", "files": [".config/zed/settings.json", ".config/zed/keymap.json"]},
+    {"id": "sublime", "name": "Sublime Text", "group": "Editor",
+     "folders": [{"path": "Library/Application Support/Sublime Text/Packages/User", "suffixes": [".sublime-settings", ".sublime-keymap", ".sublime-snippet"]}]},
+    {"id": "neovim", "name": "Neovim", "group": "Editor", "files": [".config/nvim/init.lua", ".config/nvim/init.vim"],
+     "folders": [{"path": ".config/nvim/lua", "suffixes": [".lua"], "depth": 3}]},
+    {"id": "vim", "name": "Vim", "group": "Editor", "files": [".vimrc", ".gvimrc"]},
+    {"id": "emacs", "name": "Emacs", "group": "Editor", "files": [".emacs", ".emacs.d/init.el", ".emacs.d/early-init.el", ".config/emacs/init.el", ".config/emacs/early-init.el"]},
+
+    {"id": "ghostty", "name": "Ghostty", "group": "Terminal", "files": [".config/ghostty/config", "Library/Application Support/com.mitchellh.ghostty/config"]},
+    {"id": "kitty", "name": "kitty", "group": "Terminal", "files": [".config/kitty/kitty.conf"]},
+    {"id": "wezterm", "name": "WezTerm", "group": "Terminal", "files": [".wezterm.lua", ".config/wezterm/wezterm.lua"]},
+    {"id": "alacritty", "name": "Alacritty", "group": "Terminal", "files": [".config/alacritty/alacritty.toml", ".alacritty.toml"]},
+    {"id": "iterm2", "name": "iTerm2 profiles", "group": "Terminal",
+     "folders": [{"path": "Library/Application Support/iTerm2/DynamicProfiles", "suffixes": [".json", ".plist"]}]}
+  ]
+}

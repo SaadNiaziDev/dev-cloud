@@ -1,5 +1,6 @@
 #import "CloudInventory.h"
 #import <CommonCrypto/CommonDigest.h>
+#import "SettingsVault.h"
 
 const NSUInteger CloudInventoryMaxBytes = 1024 * 1024;
 
@@ -49,13 +50,15 @@ NSData *CloudInventoryData(NSDictionary *report, NSUInteger *dropped, NSError **
             @"installation_provider": [provider isKindOfClass:NSString.class] && [providers containsObject:provider] ? provider : NSNull.null,
         }];
     }
-    NSDictionary *inventory = @{
+    NSMutableDictionary *inventory = [@{
         @"schema_version": @1,
         @"observed_at_unix_seconds": @(observed.longLongValue),
         @"host": @{@"platform": @"macos", @"architecture": host[@"architecture"], @"os_version": Version(host[@"os_version"])},
         @"resources": tools,
-    };
-    // Every string is ASCII without `/`, so this matches the server's compact re-encoding byte for byte.
+    } mutableCopy];
+    // Settings files sealed with the user's password; only their shape is checked here.
+    if (SettingsVaultWellFormed(report[@"settings_vault"])) inventory[@"settings_vault"] = report[@"settings_vault"];
+    // Every string is ASCII without `/` (the vault is base64url), so this matches the server's compact re-encoding byte for byte.
     NSData *data = [NSJSONSerialization dataWithJSONObject:inventory options:NSJSONWritingSortedKeys error:error];
     if (data.length > CloudInventoryMaxBytes) {
         if (error) *error = Failure(@"This inventory is larger than a backup allows.");
@@ -77,6 +80,8 @@ NSString *CloudInventoryFingerprint(NSData *body) {
     if (![inventory isKindOfClass:NSDictionary.class] || ![inventory[@"resources"] isKindOfClass:NSArray.class]) return nil;
     NSMutableDictionary *content = [inventory mutableCopy];
     [content removeObjectForKey:@"observed_at_unix_seconds"];
+    // Automatic backups follow tool changes; sealed settings (fresh salt each time) ride along.
+    [content removeObjectForKey:@"settings_vault"];
     NSMutableArray *tools = [NSMutableArray array];
     for (id tool in inventory[@"resources"]) {
         if (![tool isKindOfClass:NSDictionary.class]) return nil;

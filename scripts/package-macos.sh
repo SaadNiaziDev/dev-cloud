@@ -48,6 +48,7 @@ rm -rf "$ROOT_DIR/target/release/AppIcon.iconset"
 "$ROOT_DIR/target/release/make-icon" "$ROOT_DIR/target/release/AppIcon.iconset"
 iconutil -c icns "$ROOT_DIR/target/release/AppIcon.iconset" -o "$CONTENTS_DIR/Resources/AppIcon.icns"
 cp -R "$ROOT_DIR/resources/tool-icons" "$CONTENTS_DIR/Resources/ToolIcons"
+cp "$ROOT_DIR/resources/settings-catalog.json" "$CONTENTS_DIR/Resources/settings-catalog.json"
 cp "$ROOT_DIR/target/release/devcloud-desktop" "$CONTENTS_DIR/MacOS/DevCloud"
 cp "$ROOT_DIR/target/release/devcloud-agent" "$CONTENTS_DIR/Helpers/devcloud-agent"
 cat > "$CONTENTS_DIR/Info.plist" <<PLIST

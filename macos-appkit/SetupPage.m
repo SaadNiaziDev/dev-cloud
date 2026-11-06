@@ -2,6 +2,8 @@
 #import "CloudAccount.h"
 #import "SetupFile.h"
 #import "SetupInstaller.h"
+#import "SettingsFiles.h"
+#import "SettingsVault.h"
 
 static NSString *const KindTitles[] = {@"Command-line tools", @"Apps", @"VS Code extensions"};
 static NSString *const InstallKinds[] = {@"brew", @"cask", @"vscode"};
@@ -22,6 +24,10 @@ static NSString *const InstallKinds[] = {@"brew", @"cask", @"vscode"};
     NSString *_error;
     BOOL _loading;
     NSUInteger _version;
+    NSArray<NSDictionary *> *_settings;               // decrypted entries, once unlocked
+    NSMutableSet<NSString *> *_settingsSkipped;       // paths the user unticked
+    NSMutableDictionary<NSString *, NSString *> *_settingsResult;
+    BOOL _unlocking;
 }
 
 - (instancetype)initWithHost:(id<PageHost>)host {
@@ -59,6 +65,10 @@ static NSString *const InstallKinds[] = {@"brew", @"cask", @"vscode"};
     _error = nil;
     _loading = YES;
     [_skipped removeAllObjects];
+    _settings = nil;
+    _settingsSkipped = [NSMutableSet set];
+    _settingsResult = [NSMutableDictionary dictionary];
+    _unlocking = NO;
     _version++;
     __weak SetupPage *weakSelf = self;
     [_account downloadBackup:identifier completion:^(NSData *data, NSError *error) {
@@ -116,9 +126,11 @@ static NSString *const InstallKinds[] = {@"brew", @"cask", @"vscode"};
         NSView *section = [self sectionFor:InstallKinds[index] title:KindTitles[index]];
         if (section) [sections addObject:section];
     }
+    NSView *settings = [self settingsSection];
+    if (settings) [sections addObject:settings];
     NSView *manual = [self manualSteps];
     if (manual) [sections addObject:manual];
-    [sections addObject:WrappingLabel(@"Homebrew installs its current versions, which may be newer than your backup. Settings, dotfiles and secrets aren’t part of a backup.", 12, ThemeFaintColor())];
+    [sections addObject:WrappingLabel(@"Homebrew installs its current versions, which may be newer than your backup. Keys, tokens and password files are never part of a backup.", 12, ThemeFaintColor())];
     [_scroll setSections:sections];
     [self updateSummary];
 }
@@ -264,6 +276,118 @@ static NSString *const InstallKinds[] = {@"brew", @"cask", @"vscode"};
     }
     _install.title = count ? [NSString stringWithFormat:@"Install %lu…", (unsigned long)count] : @"Install…";
     _install.enabled = count > 0 && SetupInstaller.homebrew && !self.model.scanning;
+}
+
+#pragma mark Settings files
+
+- (NSView *)settingsSection {
+    if (!SettingsVaultWellFormed(_backup[@"settings_vault"])) return nil;
+    if (!_settings) {
+        NSButton *unlock = PushButton(_unlocking ? @"Unlocking…" : @"Unlock…", YES, self, @selector(unlockSettings:));
+        unlock.enabled = !_unlocking;
+        return SectionWithHeader(SectionHeader(@"Settings files", @"Encrypted with the password you set on your old Mac", nil),
+            [self card:@"Settings are locked" body:@"Enter your settings password to see the shell, editor and terminal settings in this backup and choose which to restore." actions:@[unlock]]);
+    }
+    NSMutableArray *rows = [NSMutableArray array];
+    NSDictionary *names = [self appNames];
+    for (NSDictionary *entry in _settings) {
+        NSString *path = entry[@"path"];
+        NSButton *box = [NSButton checkboxWithTitle:[@"~/" stringByAppendingString:path] target:self action:@selector(toggleSetting:)];
+        box.identifier = path;
+        box.font = ThemeFont(13, NSFontWeightRegular);
+        box.state = [_settingsSkipped containsObject:path] ? NSControlStateValueOff : NSControlStateValueOn;
+        box.lineBreakMode = NSLineBreakByTruncatingMiddle;
+        [box setContentCompressionResistancePriority:NSLayoutPriorityDefaultLow forOrientation:NSLayoutConstraintOrientationHorizontal];
+        NSString *result = _settingsResult[path];
+        NSTextField *status = Label(result ?: names[entry[@"app"]] ?: @"Added file", 12, NSFontWeightMedium,
+                                    !result ? ThemeFaintColor() : ([result hasPrefix:@"Restored"] ? NSColor.systemGreenColor : NSColor.systemRedColor));
+        NSStackView *row = HStack(12, @[box, Spacer(), status]);
+        row.edgeInsets = NSEdgeInsetsMake(8, 14, 8, 14);
+        [rows addObject:row];
+    }
+    NSUInteger chosen = _settings.count - _settingsSkipped.count;
+    NSButton *restore = PushButton(chosen ? [NSString stringWithFormat:@"Restore %lu…", (unsigned long)chosen] : @"Restore…", NO, self, @selector(restoreSettings:));
+    restore.enabled = chosen > 0;
+    NSString *caption = [NSString stringWithFormat:@"%lu %@ · files you replace are kept beside the new ones", (unsigned long)_settings.count, _settings.count == 1 ? @"file" : @"files"];
+    return SectionWithHeader(SectionHeader(@"Settings files", caption, restore), ListPanel(rows));
+}
+
+- (NSDictionary *)appNames {
+    NSMutableDictionary *names = [NSMutableDictionary dictionary];
+    for (NSDictionary *app in SettingsCatalog()[@"apps"]) names[app[@"id"]] = app[@"name"];
+    return names;
+}
+
+- (void)unlockSettings:(id)sender {
+    NSSecureTextField *field = [[NSSecureTextField alloc] initWithFrame:NSMakeRect(0, 0, 280, 24)];
+    field.placeholderString = @"Settings password";
+    NSAlert *alert = [NSAlert new];
+    alert.messageText = @"Unlock settings";
+    alert.informativeText = @"Enter the settings password you set on the Mac that made this backup.";
+    alert.accessoryView = field;
+    alert.window.initialFirstResponder = field;
+    [alert addButtonWithTitle:@"Unlock"];
+    [alert addButtonWithTitle:@"Cancel"];
+    [alert beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse response) {
+        if (response != NSAlertFirstButtonReturn) return;
+        NSDictionary *vault = self->_backup[@"settings_vault"];
+        NSString *password = field.stringValue, *identifier = self->_backupIdentifier;
+        self->_unlocking = YES;
+        self->_version++;
+        [self reload];
+        __weak SetupPage *weakSelf = self;
+        // Key derivation is deliberately slow; keep it off the main thread.
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+            NSError *error = nil;
+            NSArray *entries = SettingsVaultOpen(vault, password, &error);
+            dispatch_async(dispatch_get_main_queue(), ^{
+                SetupPage *page = weakSelf;
+                if (!page || ![identifier isEqual:page->_backupIdentifier]) return;
+                page->_unlocking = NO;
+                page->_settings = entries;
+                page->_version++;
+                [page reload];
+                if (!entries) [page.host toast:@"Couldn’t unlock settings" detail:error.localizedDescription];
+            });
+        });
+    }];
+}
+
+- (void)toggleSetting:(NSButton *)sender {
+    if (sender.state == NSControlStateValueOn) [_settingsSkipped removeObject:sender.identifier];
+    else [_settingsSkipped addObject:sender.identifier];
+    _version++;
+    [self reload];
+}
+
+- (void)restoreSettings:(id)sender {
+    NSMutableArray *chosen = [NSMutableArray array];
+    for (NSDictionary *entry in _settings) if (![_settingsSkipped containsObject:entry[@"path"]]) [chosen addObject:entry];
+    if (!chosen.count) return;
+    NSAlert *alert = [NSAlert new];
+    alert.messageText = [NSString stringWithFormat:@"Restore %lu settings %@?", (unsigned long)chosen.count, chosen.count == 1 ? @"file" : @"files"];
+    alert.informativeText = @"They’re written to the same places in your home folder. Any file they replace is kept beside it, named “.before-devcloud-” with the date. Open a new terminal or restart the app to see changes.";
+    [alert addButtonWithTitle:@"Restore"];
+    [alert addButtonWithTitle:@"Cancel"];
+    [alert beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse response) {
+        if (response != NSAlertFirstButtonReturn) return;
+        NSURL *home = [NSURL fileURLWithPath:NSHomeDirectory()];
+        NSUInteger restored = 0;
+        for (NSDictionary *entry in chosen) {
+            NSURL *kept = nil;
+            NSError *error = nil;
+            if (SettingsRestore(entry, home, &kept, &error)) {
+                restored++;
+                self->_settingsResult[entry[@"path"]] = kept ? @"Restored · old file kept" : @"Restored";
+            } else {
+                self->_settingsResult[entry[@"path"]] = @"Not restored";
+            }
+        }
+        self->_version++;
+        [self reload];
+        [self.host toast:restored == chosen.count ? @"Settings restored" : @"Some settings weren’t restored"
+                  detail:[NSString stringWithFormat:@"%lu of %lu files", (unsigned long)restored, (unsigned long)chosen.count]];
+    }];
 }
 
 #pragma mark Actions

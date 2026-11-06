@@ -1,5 +1,7 @@
 #import "CloudAccount.h"
 #import "CloudInventory.h"
+#import "SettingsFiles.h"
+#import "SettingsVault.h"
 #import "CloudUploadQueue.h"
 #import <AppKit/AppKit.h>
 #import <Security/Security.h>
@@ -557,6 +559,25 @@ static NSString *Architecture(void) {
 
 - (void)backUpReport:(NSDictionary *)report completion:(void (^)(NSUInteger, NSError *))completion {
     if (self.state != CloudSignedIn || self.busy) { completion(0, CloudError(@"Sign in and wait for the current operation to finish.")); return; }
+    // Chosen settings files are sealed with the password in this Mac's Keychain; key derivation is slow on purpose.
+    NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+    NSArray *apps = [defaults stringArrayForKey:SettingsAppsDefaultsKey] ?: @[], *custom = [defaults stringArrayForKey:SettingsCustomDefaultsKey] ?: @[];
+    NSString *password = apps.count || custom.count ? SettingsVaultStoredPassword() : nil;
+    if (!password) { [self enqueueReport:report completion:completion]; return; }
+    NSURL *home = [NSURL fileURLWithPath:NSHomeDirectory()];
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        NSArray *entries = SettingsCollect(SettingsCatalog(), apps, custom, home, NULL);
+        NSDictionary *vault = entries.count ? SettingsVaultSeal(entries, password, NULL) : nil;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            NSMutableDictionary *sealed = [report mutableCopy];
+            if (vault) sealed[@"settings_vault"] = vault;
+            [self enqueueReport:sealed completion:completion];
+        });
+    });
+}
+
+- (void)enqueueReport:(NSDictionary *)report completion:(void (^)(NSUInteger, NSError *))completion {
+    if (self.state != CloudSignedIn) { completion(0, CloudError(@"Sign in to back up.")); return; }
     NSUInteger dropped = 0;
     NSError *error = nil;
     NSData *body = CloudInventoryData(report, &dropped, &error);

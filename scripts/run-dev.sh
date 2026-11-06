@@ -40,6 +40,7 @@ rm -rf "$ROOT_DIR/target/dev/AppIcon.iconset"
 iconutil -c icns "$ROOT_DIR/target/dev/AppIcon.iconset" -o "$CONTENTS_DIR/Resources/AppIcon.icns"
 cp "$AGENT" "$CONTENTS_DIR/Helpers/devcloud-agent"
 cp -R "$ROOT_DIR/resources/tool-icons" "$CONTENTS_DIR/Resources/ToolIcons"
+cp "$ROOT_DIR/resources/settings-catalog.json" "$CONTENTS_DIR/Resources/settings-catalog.json"
 cat > "$CONTENTS_DIR/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

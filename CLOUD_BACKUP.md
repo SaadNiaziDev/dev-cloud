@@ -41,3 +41,12 @@ A confirmed response ends access, clears this Mac's session and queue, and remov
 An optional management fixture checks the real native client against a disposable loopback service: two Macs on one account, a separate account, revocation, verified cross-Mac download and account deletion. It refuses non-loopback destinations and uses temporary queues without saving fixture credentials to Keychain. The private service repository supplies its isolated test runner.
 
 The fixture also starts a fresh client instance with its own empty local queue, enrolls it with a seeded session, and verifies a selected cloud inventory. It does not exercise browser sign-in, a clean macOS installation, or software restoration.
+
+## Settings files
+
+Off until you choose apps under **Backup → Settings files** and set a password. DevCloud offers the settings files of apps it finds from a bundled catalog (shells, prompts, git, GitHub CLI, ssh `config`, VS Code-family editors, Zed, Sublime, Neovim, Vim, Emacs and common terminals), plus any text file you add from your home folder.
+
+- Before upload, chosen files are encrypted on the Mac: PBKDF2-HMAC-SHA256 (600,000 rounds, random salt) derives an AES-256-CBC key and a separate HMAC-SHA256 key that authenticates everything. The cloud stores only ciphertext; file names and contents are inside it.
+- The password stays in this Mac's Keychain and is never sent. Forget it and those settings can't be recovered.
+- Never included: SSH and GPG keys, `.netrc`, `.npmrc`, `.pypirc`, `.env` files, AWS, Docker and Kubernetes credentials, GitHub CLI `hosts.yml`, Keychains. Files that look like they hold a token or password are left out, with the line shown. Symlinks aren't followed. Limits: 256 KB per file, 384 KB in total.
+- On a new Mac, **Set Up Mac → Unlock…** opens them with your password; you choose which to restore. A file that would be replaced is kept as `<name>.before-devcloud-<date>`, and DevCloud never writes through a symlink or outside your home folder.
