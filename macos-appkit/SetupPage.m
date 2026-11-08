@@ -185,6 +185,9 @@ static NSString *const InstallKinds[] = {@"brew", @"cask", @"vscode", @"cursor"}
         [actions addObject:PushButton(_ports.running ? @"Stop Waiting" : @"Stop", NO, self, @selector(stop:))];
     } else {
         if (_installer.finished) [actions insertObject:PushButton(@"Show Log", NO, self, @selector(showLog:)) atIndex:0];
+        if (_ports.finished && _ports.needsBuild.count) {
+            [actions insertObject:PushButton([NSString stringWithFormat:@"Build %lu from Source…", (unsigned long)_ports.needsBuild.count], NO, self, @selector(buildFromSource:)) atIndex:0];
+        }
         [actions addObject:_install];
     }
     NSStackView *row = HStack(10, [@[_summary, Spacer()] arrayByAddingObjectsFromArray:actions]);
@@ -265,11 +268,16 @@ static NSString *const InstallKinds[] = {@"brew", @"cask", @"vscode", @"cursor"}
         switch (state) {
             case SetupItemInstalling: text = @"Installing…"; color = NSColor.systemBlueColor; break;
             case SetupItemDone: text = @"Installed"; color = NSColor.systemGreenColor; break;
-            case SetupItemFailed: text = [_ports.missing containsObject:item[@"name"]] ? @"Not in MacPorts" : @"Not installed"; color = NSColor.systemRedColor; break;
+            case SetupItemFailed:
+                text = [_ports.needsBuild containsObject:item[@"name"]] ? @"No ready-made package"
+                     : ([_ports.missing containsObject:item[@"name"]] ? @"Not in MacPorts" : @"Not installed");
+                color = [_ports.needsBuild containsObject:item[@"name"]] ? NSColor.systemOrangeColor : NSColor.systemRedColor;
+                break;
             case SetupItemWaiting: break;
         }
-    } else if ([item[@"kind"] isEqual:@"brew"] && _environment.backend == SetupBackendMacPorts && _recommendations[@"notes"][item[@"name"]] && ![self portsFor:item[@"name"]].count) {
-        text = _recommendations[@"notes"][item[@"name"]];
+    } else if ([item[@"kind"] isEqual:@"brew"] && _environment.backend == SetupBackendMacPorts && ![self portsFor:item[@"name"]].count &&
+               (_recommendations[@"notes"][item[@"name"]] || SetupPortNote(item[@"name"]))) {
+        text = _recommendations[@"notes"][item[@"name"]] ?: SetupPortNote(item[@"name"]);
         status.toolTip = text;
         status.lineBreakMode = NSLineBreakByTruncatingTail;
     } else if ([item[@"kind"] isEqual:@"brew"] && _environment.backend == SetupBackendMacPorts && [self isLibrary:item[@"name"]]) {
@@ -321,7 +329,10 @@ static NSString *const InstallKinds[] = {@"brew", @"cask", @"vscode", @"cursor"}
         }
         _summary.stringValue = failed ? [NSString stringWithFormat:@"Installed %lu · %lu couldn’t be installed", (unsigned long)installed, (unsigned long)failed]
                                       : [NSString stringWithFormat:@"Installed %lu items", (unsigned long)installed];
-        _progress.stringValue = !failed ? @"Your tools are ready. Finish the steps below in Terminal, if any."
+        if (_ports.needsBuild.count) {
+            _progress.stringValue = [NSString stringWithFormat:@"%lu %@ no ready-made package for this Mac. Build from Source compiles them, which can take hours; or install them from the developer’s website.",
+                                     (unsigned long)_ports.needsBuild.count, _ports.needsBuild.count == 1 ? @"has" : @"have"];
+        } else _progress.stringValue = !failed ? @"Your tools are ready. Finish the steps below in Terminal, if any."
             : (_ports.finished ? @"Items marked “Not in MacPorts” have no MacPorts version; install them from the developer’s website. The Terminal window shows why others failed."
                                : @"Show Log has Homebrew’s reason. Apps that need your password can be installed from Terminal with `brew install --cask <name>`.");
     } else {
@@ -382,7 +393,7 @@ static NSString *const InstallKinds[] = {@"brew", @"cask", @"vscode", @"cursor"}
     if ([kind isEqual:@"vscode"] || [kind isEqual:@"cursor"]) return _environment.editors[kind] != nil;
     // Package managers build some tools from source, which needs Apple's Command Line Tools.
     if (!_environment.commandLineTools) return NO;
-    if ([_ports.missing containsObject:item[@"name"]]) return NO;
+    if ([_ports.missing containsObject:item[@"name"]] || [_ports.needsBuild containsObject:item[@"name"]]) return NO;
     if ([kind isEqual:@"cask"]) return _environment.backend == SetupBackendHomebrew;
     if ([kind isEqual:@"brew"]) return _environment.backend == SetupBackendHomebrew ||
         (_environment.backend == SetupBackendMacPorts && [self portsFor:item[@"name"]].count > 0);
@@ -686,7 +697,7 @@ static NSString *const InstallKinds[] = {@"brew", @"cask", @"vscode", @"cursor"}
     __weak SetupPage *weakSelf = self;
     NSError *error = nil;
     if (packageItems.count && _environment.backend == SetupBackendMacPorts) {
-        SetupPortsInstaller *ports = [[SetupPortsInstaller alloc] initWithItems:packageItems portPath:_environment.macPorts candidates:_recommendations[@"candidates"]];
+        SetupPortsInstaller *ports = [[SetupPortsInstaller alloc] initWithItems:packageItems portPath:_environment.macPorts candidates:_recommendations[@"candidates"] buildFromSource:NO];
         ports.onChange = ^{ [weakSelf installerChanged:nil]; };
         _ports = ports;
         if (![ports start:&error]) { _ports = nil; [self.host toast:@"Couldn’t start MacPorts" detail:error.localizedDescription]; return; }
@@ -718,6 +729,31 @@ static NSString *const InstallKinds[] = {@"brew", @"cask", @"vscode", @"cursor"}
     }
     for (NSDictionary *item in _items) if (_statuses[item[@"line"]]) [self paint:_statuses[item[@"line"]] item:item];
     [self updateSummary];
+}
+
+- (void)buildFromSource:(id)sender {
+    NSArray *names = _ports.needsBuild;
+    NSMutableArray *items = [NSMutableArray array];
+    for (NSDictionary *item in _items) if ([names containsObject:item[@"name"]] && [item[@"kind"] isEqual:@"brew"]) [items addObject:item];
+    if (!items.count) return;
+    NSAlert *alert = [NSAlert new];
+    alert.messageText = [NSString stringWithFormat:@"Build %lu %@ from source?", (unsigned long)items.count, items.count == 1 ? @"tool" : @"tools"];
+    alert.informativeText = [NSString stringWithFormat:@"%@.\n\nMacPorts has no ready-made package for this Mac, so it compiles them. Large tools can take hours and several GB of disk. You can stop with Control-C in Terminal.",
+                             [[items valueForKey:@"name"] componentsJoinedByString:@", "]];
+    [alert addButtonWithTitle:@"Build"];
+    [alert addButtonWithTitle:@"Cancel"];
+    [alert beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse response) {
+        if (response != NSAlertFirstButtonReturn) return;
+        __weak SetupPage *weakSelf = self;
+        SetupPortsInstaller *ports = [[SetupPortsInstaller alloc] initWithItems:items portPath:self->_environment.macPorts
+                                                                     candidates:self->_recommendations[@"candidates"] buildFromSource:YES];
+        ports.onChange = ^{ [weakSelf installerChanged:nil]; };
+        NSError *error = nil;
+        self->_ports = ports;
+        if (![ports start:&error]) { self->_ports = nil; [self.host toast:@"Couldn’t start MacPorts" detail:error.localizedDescription]; }
+        self->_version++;
+        [self reload];
+    }];
 }
 
 - (void)stop:(id)sender { [_installer cancel]; [_ports stopWaiting]; [_extensions cancel]; }

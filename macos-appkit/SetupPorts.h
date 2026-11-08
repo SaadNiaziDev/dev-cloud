@@ -19,8 +19,11 @@ NSSet<NSString *> *SetupInstalledPorts(NSString *output);
 // The Terminal script for `formulae` (Homebrew names). Values come from the fixed
 // mapping or strict name checks, and every value is quoted.
 // `candidates` (formula → ports) overrides the built-in mapping, e.g. with cloud recommendations.
+// Ready-made packages only unless `buildFromSource`, so nothing compiles for hours unasked.
 NSString *SetupPortsScript(NSArray<NSString *> *formulae, NSDictionary<NSString *, NSArray<NSString *> *> *candidates,
-                           NSString *portPath, NSString *sudoPath, NSString *resultsPath);
+                           BOOL buildFromSource, NSString *portPath, NSString *sudoPath, NSString *resultsPath);
+// Built-in advice for tools MacPorts handles badly, e.g. MongoDB; nil otherwise.
+NSString *SetupPortNote(NSString *formula);
 // Checks a cloud recommendations response. Returns candidates (formula → validated ports,
 // possibly empty), libraries (set), notes (formula → short text), managerNote, toolsNote,
 // recommended ("homebrew"/"macports"), or nil when the response isn't usable.
@@ -30,7 +33,8 @@ NSDictionary<NSString *, NSDictionary *> *SetupPortsResults(NSString *text, BOOL
 
 // Runs SetupPortsScript in Terminal and follows its results file.
 @interface SetupPortsInstaller : NSObject
-- (instancetype)initWithItems:(NSArray<NSDictionary *> *)items portPath:(NSURL *)port candidates:(NSDictionary<NSString *, NSArray<NSString *> *> *)candidates;
+- (instancetype)initWithItems:(NSArray<NSDictionary *> *)items portPath:(NSURL *)port candidates:(NSDictionary<NSString *, NSArray<NSString *> *> *)candidates
+               buildFromSource:(BOOL)buildFromSource;
 @property(nonatomic, readonly) BOOL running;
 @property(nonatomic, readonly) BOOL finished;
 @property(nonatomic, readonly) BOOL authenticationFailed;
@@ -39,6 +43,7 @@ NSDictionary<NSString *, NSDictionary *> *SetupPortsResults(NSString *text, BOOL
 - (SetupItemState)stateFor:(NSString *)name;
 - (NSString *)portFor:(NSString *)name;   // the MacPorts name used, once known
 - (NSArray<NSString *> *)missing;         // formulae MacPorts doesn't carry
+- (NSArray<NSString *> *)needsBuild;      // no ready-made package; would compile from source
 - (BOOL)start:(NSError **)error;
 // Stops following progress; Terminal keeps running anything already started.
 - (void)stopWaiting;

@@ -48,10 +48,12 @@ int main(void) {
         Check([installed isEqual:([NSSet setWithArray:@[@"git", @"nodejs22"]])], @"Installed ports are read from port output");
 
         // Script content.
-        NSString *script = SetupPortsScript(@[@"git", @"node", @"bad'name"], nil, @"/opt/local/bin/port", @"/usr/bin/sudo", @"/tmp/x y/results");
+        NSString *script = SetupPortsScript(@[@"git", @"node", @"bad'name"], nil, NO, @"/opt/local/bin/port", @"/usr/bin/sudo", @"/tmp/x y/results");
         Check([script containsString:@"install 'node' 'nodejs24' 'nodejs22' 'nodejs20'"] && [script containsString:@"install 'git' 'git'"], @"The script tries mapped ports in order");
         Check(![script containsString:@"bad"], @"Unsafe formulae are left out of the script");
         Check([script containsString:@"-N selfupdate"], @"The MacPorts list is refreshed first");
+        Check([script containsString:@"flags=(-N -b)"] && [SetupPortsScript(@[@"git"], nil, YES, @"/p", @"/s", @"/r") containsString:@"flags=(-N)\n"], @"Ready-made packages only, unless building from source is chosen");
+        Check(SetupPortCandidates(@"mongodb-community").count == 0 && [SetupPortNote(@"mongodb-community") containsString:@"mongodb.com"], @"MongoDB points to its official download instead of a long compile");
         Check([script containsString:@"results='/tmp/x y/results'"] && [script containsString:@"sudo='/usr/bin/sudo'"], @"Paths are quoted and sudo is absolute");
         BOOL finished = NO, authentication = NO;
         NSDictionary *parsed = SetupPortsResults(@"installing git git\nok git git\nmissing awscli\nfail node nodejs24\ndone\n", &finished, &authentication);
@@ -71,7 +73,7 @@ int main(void) {
         Check([advice[@"libraries"] containsObject:@"libfoo"] && !advice[@"candidates"][@"bad name"], @"Libraries are flagged and bad formula names ignored");
         Check([advice[@"recommended"] isEqual:@"macports"] && advice[@"managerNote"] && advice[@"toolsNote"], @"Package manager advice is read");
         Check(!SetupParseRecommendations(@{@"version": @2, @"formulae": @[]}) && !SetupParseRecommendations(@"x"), @"Unknown responses are ignored");
-        NSString *advised = SetupPortsScript(@[@"node", @"nvm"], advice[@"candidates"], @"/opt/local/bin/port", @"/usr/bin/sudo", @"/tmp/r");
+        NSString *advised = SetupPortsScript(@[@"node", @"nvm"], advice[@"candidates"], NO, @"/opt/local/bin/port", @"/usr/bin/sudo", @"/tmp/r");
         Check([advised containsString:@"install 'node' 'nodejs22'\n"] && ![advised containsString:@"install 'nvm'"] && ![advised containsString:@"rm -rf"], @"The script uses recommendations and skips tools with none");
 
         // A full run with fake port and sudo.
@@ -80,26 +82,36 @@ int main(void) {
         NSString *log = [directory stringByAppendingPathComponent:@"installed"];
         NSString *fakePort = Tool(directory, @"port", [NSString stringWithFormat:
             @"if [ \"$2\" = info ]; then case \"$4\" in nodejs24|nodejs22|git|python312) exit 0;; *) exit 1;; esac; fi\n"
-            @"if [ \"$2\" = install ]; then [ \"$3\" = python312 ] && exit 1; echo \"$3\" >> '%@'; exit 0; fi\nexit 2\n", log]);
+            @"if [ \"$2\" = -b ] && [ \"$3\" = install ]; then [ \"$4\" = python312 ] && exit 1; echo \"$4\" >> '%@'; exit 0; fi\n"
+            @"if [ \"$2\" = install ]; then echo \"$3\" >> '%@'; exit 0; fi\nexit 0\n", log, log]);
         NSString *fakeSudo = Tool(directory, @"sudo", @"[ \"$1\" = -v ] && exit 0\n[ \"$1\" = -n ] && exit 0\nexec \"$@\"\n");
         setenv("DEVCLOUD_SUDO_PATH", fakeSudo.UTF8String, 1);
         setenv("DEVCLOUD_RUN_SCRIPTS_DIRECTLY", "1", 1);
         NSArray *items = @[@{@"kind": @"brew", @"name": @"git", @"line": @"brew \"git\""}, @{@"kind": @"brew", @"name": @"node", @"line": @"brew \"node\""},
                            @{@"kind": @"brew", @"name": @"python@3.12", @"line": @"brew \"python@3.12\""}, @{@"kind": @"brew", @"name": @"awscli", @"line": @"brew \"awscli\""},
                            @{@"kind": @"cask", @"name": @"iterm2", @"line": @"cask \"iterm2\""}];
-        SetupPortsInstaller *ports = [[SetupPortsInstaller alloc] initWithItems:items portPath:[NSURL fileURLWithPath:fakePort] candidates:nil];
+        SetupPortsInstaller *ports = [[SetupPortsInstaller alloc] initWithItems:items portPath:[NSURL fileURLWithPath:fakePort] candidates:nil buildFromSource:NO];
         Check(ports.total == 4, @"Only formulae go to MacPorts");
         NSError *error = nil;
         Check([ports start:&error], [@"The MacPorts run starts: " stringByAppendingString:error.localizedDescription ?: @""]);
         Wait(^{ return ports.finished; });
         Check([ports stateFor:@"git"] == SetupItemDone && [ports stateFor:@"node"] == SetupItemDone && [[ports portFor:@"node"] isEqual:@"nodejs24"], @"Mapped ports install");
         Check([ports stateFor:@"python@3.12"] == SetupItemFailed && [ports stateFor:@"awscli"] == SetupItemFailed && [ports.missing isEqual:@[@"awscli"]], @"Failures and missing ports are reported, not hidden");
-        Check([[NSString stringWithContentsOfFile:log encoding:NSUTF8StringEncoding error:nil] isEqual:@"git\nnodejs24\n"], @"Only found ports were installed, each once");
+        Check([ports.needsBuild isEqual:@[@"python@3.12"]], @"A tool without a ready-made package is offered for building, not compiled silently");
+        NSString *installedLog = [NSString stringWithContentsOfFile:log encoding:NSUTF8StringEncoding error:nil];
+        Check([installedLog isEqual:@"git\nnodejs24\n"], [@"Only found ports with ready-made packages were installed, each once: " stringByAppendingString:installedLog ?: @"(none)"]);
+        NSString *before = [NSString stringWithContentsOfFile:log encoding:NSUTF8StringEncoding error:nil];
+        SetupPortsInstaller *build = [[SetupPortsInstaller alloc] initWithItems:@[items[2]] portPath:[NSURL fileURLWithPath:fakePort] candidates:nil buildFromSource:YES];
+        Check([build start:nil], @"Build from source starts");
+        Wait(^{ return build.finished; });
+        Check([build stateFor:@"python@3.12"] == SetupItemDone, @"Building from source installs it");
+        Check([[NSString stringWithContentsOfFile:log encoding:NSUTF8StringEncoding error:nil] isEqual:[before stringByAppendingString:@"python312\n"]], @"Only the chosen tool was built");
+
 
         // Password refused: nothing installs.
         NSString *refuse = Tool(directory, @"sudo-no", @"exit 1\n");
         setenv("DEVCLOUD_SUDO_PATH", refuse.UTF8String, 1);
-        SetupPortsInstaller *denied = [[SetupPortsInstaller alloc] initWithItems:items portPath:[NSURL fileURLWithPath:fakePort] candidates:nil];
+        SetupPortsInstaller *denied = [[SetupPortsInstaller alloc] initWithItems:items portPath:[NSURL fileURLWithPath:fakePort] candidates:nil buildFromSource:NO];
         Check([denied start:nil], @"Second run starts");
         Wait(^{ return denied.finished; });
         Check(denied.authenticationFailed && [denied stateFor:@"git"] == SetupItemFailed, @"Without a password nothing is reported installed");

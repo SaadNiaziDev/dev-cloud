@@ -16,6 +16,14 @@ static NSString *Quote(NSString *value) {
 
 #pragma mark Mapping
 
+NSString *SetupPortNote(NSString *formula) {
+    NSDictionary *notes = @{
+        @"mongodb-community": @"Install MongoDB from mongodb.com/try/download/community. MacPorts would compile it for hours.",
+        @"nvm": @"nvm is a shell script, not a package. Install it from github.com/nvm-sh/nvm.",
+    };
+    return SafeName(formula) ? notes[formula] : nil;
+}
+
 NSArray<NSString *> *SetupPortCandidates(NSString *formula) {
     if (!SafeName(formula)) return @[];
     static NSDictionary<NSString *, NSArray *> *map;
@@ -25,12 +33,13 @@ NSArray<NSString *> *SetupPortCandidates(NSString *formula) {
             @"node": @[@"nodejs24", @"nodejs22", @"nodejs20"], @"python": @[@"python313", @"python312"],
             @"openjdk": @[@"openjdk25", @"openjdk21", @"openjdk17"], @"sqlite": @[@"sqlite3"], @"openssl": @[@"openssl3"],
             @"openssl@3": @[@"openssl3"], @"gnupg": @[@"gnupg2"], @"pkgconf": @[@"pkgconfig"], @"pkg-config": @[@"pkgconfig"],
-            @"make": @[@"gmake"], @"mongodb-community": @[@"mongodb"], @"mongodb-database-tools": @[@"mongo-tools"],
+            @"make": @[@"gmake"], @"mongodb-community": @[], @"mongodb-database-tools": @[@"mongo-tools"],
             @"mysql": @[@"mysql8"], @"imagemagick": @[@"ImageMagick"], @"awscli": @[@"py313-awscli2", @"py312-awscli2", @"awscli"],
         };
     });
     NSArray *mapped = map[formula];
     if (mapped) return mapped;
+    if ([formula isEqual:@"nvm"]) return @[];
     // Versioned formulae: python@3.12 → python312, openjdk@17 → openjdk17, postgresql@16 → postgresql16-server.
     NSRegularExpression *versioned = [NSRegularExpression regularExpressionWithPattern:@"^([a-z0-9-]+)@([0-9]+)(?:\\.([0-9]+))?$" options:0 error:nil];
     NSTextCheckingResult *match = [versioned firstMatchInString:formula options:0 range:NSMakeRange(0, formula.length)];
@@ -151,10 +160,12 @@ NSDictionary *SetupParseRecommendations(id payload) {
     return result;
 }
 
-NSString *SetupPortsScript(NSArray<NSString *> *formulae, NSDictionary<NSString *, NSArray<NSString *> *> *overrides, NSString *portPath, NSString *sudoPath, NSString *resultsPath) {
+NSString *SetupPortsScript(NSArray<NSString *> *formulae, NSDictionary<NSString *, NSArray<NSString *> *> *overrides, BOOL buildFromSource, NSString *portPath, NSString *sudoPath, NSString *resultsPath) {
     NSMutableString *script = [NSMutableString stringWithString:@"#!/bin/bash\n"
         "# Written by DevCloud for one MacPorts install. It only installs the ports listed below.\n"];
     [script appendFormat:@"results=%@\nport=%@\nsudo=%@\n", Quote(resultsPath), Quote(portPath), Quote(sudoPath)];
+    // -b: use ready-made packages only and fail instead of compiling for hours.
+    [script appendString:buildFromSource ? @"flags=(-N)\nunbuilt=fail\n" : @"flags=(-N -b)\nunbuilt=nobinary\n"];
     NSMutableArray *lines = [NSMutableArray array];
     for (NSString *formula in formulae) {
         NSArray *candidates = Candidates(formula, overrides);
@@ -164,6 +175,8 @@ NSString *SetupPortsScript(NSArray<NSString *> *formulae, NSDictionary<NSString 
         [lines addObject:[@"install " stringByAppendingString:[quoted componentsJoinedByString:@" "]]];
     }
     [script appendFormat:@"clear\necho \"DevCloud is installing %lu tools with MacPorts.\"\n", (unsigned long)lines.count];
+    [script appendString:buildFromSource ? @"echo \"Building from source: this can take hours. Press Control-C to stop.\"\n"
+                                          : @"echo \"Using ready-made packages only; anything that would need compiling is skipped and listed in DevCloud.\"\n"];
     [script appendString:@"echo \"macOS will ask for your Mac password (sudo). DevCloud never sees it.\"\necho\n"
         "if ! \"$sudo\" -v; then echo fail-auth >> \"$results\"; echo done >> \"$results\"; echo \"No password given, so nothing was installed.\"; exit 1; fi\n"
         "( while kill -0 \"$$\" 2>/dev/null; do \"$sudo\" -n true; sleep 50; done ) 2>/dev/null &\n"
@@ -175,7 +188,7 @@ NSString *SetupPortsScript(NSArray<NSString *> *formulae, NSDictionary<NSString 
         "    if \"$port\" -q info --name \"$name\" >/dev/null 2>&1; then\n"
         "      echo \"installing $formula $name\" >> \"$results\"\n"
         "      echo; echo \"==> $name\"\n"
-        "      if \"$sudo\" \"$port\" -N install \"$name\"; then echo \"ok $formula $name\" >> \"$results\"; else echo \"fail $formula $name\" >> \"$results\"; fi\n"
+        "      if \"$sudo\" \"$port\" \"${flags[@]}\" install \"$name\"; then echo \"ok $formula $name\" >> \"$results\"; else echo \"$unbuilt $formula $name\" >> \"$results\"; fi\n"
         "      return\n"
         "    fi\n"
         "  done\n"
@@ -201,9 +214,9 @@ NSDictionary<NSString *, NSDictionary *> *SetupPortsResults(NSString *text, BOOL
         SetupItemState state;
         if ([word isEqual:@"installing"]) state = SetupItemInstalling;
         else if ([word isEqual:@"ok"]) state = SetupItemDone;
-        else if ([word isEqual:@"fail"] || [word isEqual:@"missing"]) state = SetupItemFailed;
+        else if ([word isEqual:@"fail"] || [word isEqual:@"missing"] || [word isEqual:@"nobinary"]) state = SetupItemFailed;
         else continue;
-        results[parts[1]] = @{@"state": @(state), @"port": port, @"missing": @([word isEqual:@"missing"])};
+        results[parts[1]] = @{@"state": @(state), @"port": port, @"missing": @([word isEqual:@"missing"]), @"nobinary": @([word isEqual:@"nobinary"])};
     }
     return results;
 }
@@ -213,6 +226,7 @@ NSDictionary<NSString *, NSDictionary *> *SetupPortsResults(NSString *text, BOOL
 @implementation SetupPortsInstaller {
     NSArray<NSString *> *_formulae;
     NSDictionary<NSString *, NSArray<NSString *> *> *_candidates;
+    BOOL _buildFromSource;
     NSURL *_port;
     NSURL *_directory;
     NSURL *_results;
@@ -220,8 +234,10 @@ NSDictionary<NSString *, NSDictionary *> *SetupPortsResults(NSString *text, BOOL
     NSDictionary<NSString *, NSDictionary *> *_states;
 }
 
-- (instancetype)initWithItems:(NSArray<NSDictionary *> *)items portPath:(NSURL *)port candidates:(NSDictionary<NSString *, NSArray<NSString *> *> *)candidates {
+- (instancetype)initWithItems:(NSArray<NSDictionary *> *)items portPath:(NSURL *)port candidates:(NSDictionary<NSString *, NSArray<NSString *> *> *)candidates
+               buildFromSource:(BOOL)buildFromSource {
     if ((self = [super init])) {
+        _buildFromSource = buildFromSource;
         _candidates = [candidates copy] ?: @{};
         NSMutableArray *formulae = [NSMutableArray array];
         for (NSDictionary *item in items) if ([item[@"kind"] isEqual:@"brew"] && Candidates(item[@"name"], _candidates).count) [formulae addObject:item[@"name"]];
@@ -242,6 +258,12 @@ NSDictionary<NSString *, NSDictionary *> *SetupPortsResults(NSString *text, BOOL
 
 - (NSString *)portFor:(NSString *)name { NSString *port = _states[name][@"port"]; return port.length ? port : nil; }
 
+- (NSArray<NSString *> *)needsBuild {
+    NSMutableArray *names = [NSMutableArray array];
+    for (NSString *name in _formulae) if ([_states[name][@"nobinary"] boolValue]) [names addObject:name];
+    return names;
+}
+
 - (NSArray<NSString *> *)missing {
     NSMutableArray *missing = [NSMutableArray array];
     for (NSString *name in _formulae) if ([_states[name][@"missing"] boolValue]) [missing addObject:name];
@@ -260,7 +282,7 @@ NSDictionary<NSString *, NSDictionary *> *SetupPortsResults(NSString *text, BOOL
 #ifdef DEVCLOUD_TESTING
     if (NSProcessInfo.processInfo.environment[@"DEVCLOUD_SUDO_PATH"]) sudo = NSProcessInfo.processInfo.environment[@"DEVCLOUD_SUDO_PATH"];
 #endif
-    NSString *text = SetupPortsScript(_formulae, _candidates, _port.path, sudo, _results.path);
+    NSString *text = SetupPortsScript(_formulae, _candidates, _buildFromSource, _port.path, sudo, _results.path);
     if (![files createDirectoryAtURL:_directory withIntermediateDirectories:NO attributes:@{NSFilePosixPermissions: @0700} error:error] ||
         ![@"" writeToURL:_results atomically:YES encoding:NSUTF8StringEncoding error:error] ||
         ![text writeToURL:script atomically:YES encoding:NSUTF8StringEncoding error:error] ||
