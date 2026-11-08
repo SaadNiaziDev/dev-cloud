@@ -56,4 +56,7 @@ NSURL *CloudValidatedURL(NSString *value);
 // Downloaded bytes are checked against the recorded SHA-256 before they are returned.
 - (void)downloadBackup:(NSString *)identifier completion:(void (^)(NSData *data, NSError *error))completion;
 - (void)deleteBackup:(NSString *)identifier completion:(void (^)(NSError *error))completion;
+// What this Mac can install (package manager and per-tool versions), decided by the cloud so
+// compatibility rules update without an app release. Returns raw JSON; callers validate it.
+- (void)setupRecommendations:(NSDictionary *)request completion:(void (^)(NSDictionary *recommendations, NSError *error))completion;
 @end

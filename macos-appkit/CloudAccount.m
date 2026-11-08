@@ -630,4 +630,14 @@ static NSString *Architecture(void) {
     }];
 }
 
+- (void)setupRecommendations:(NSDictionary *)request completion:(void (^)(NSDictionary *, NSError *))completion {
+    if (self.state != CloudSignedIn || !_token) { completion(nil, CloudError(@"Sign in to get recommendations.")); return; }
+    NSUInteger generation = _sessionGeneration;
+    [self send:@"POST" path:@"/v1/setup/recommendations" json:request body:nil token:_token completion:^(NSInteger status, id payload, NSData *data, NSHTTPURLResponse *response) {
+        if (generation != self->_sessionGeneration) return;
+        if (status == 200 && [payload isKindOfClass:NSDictionary.class]) completion(payload, nil);
+        else completion(nil, CloudError(status == 404 ? @"Recommendations aren’t available yet." : [self failure:status payload:payload response:response]));
+    }];
+}
+
 @end

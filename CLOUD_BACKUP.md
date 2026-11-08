@@ -50,3 +50,7 @@ Off until you choose apps under **Backup → Settings files** and set a password
 - The password stays in this Mac's Keychain and is never sent. Forget it and those settings can't be recovered.
 - Never included: SSH and GPG keys, `.netrc`, `.npmrc`, `.pypirc`, `.env` files, AWS, Docker and Kubernetes credentials, GitHub CLI `hosts.yml`, Keychains. Files that look like they hold a token or password are left out, with the line shown. Symlinks aren't followed. Limits: 256 KB per file, 384 KB in total.
 - On a new Mac, **Set Up Mac → Unlock…** opens them with your password; you choose which to restore. A file that would be replaced is kept as `<name>.before-devcloud-<date>`, and DevCloud never writes through a symlink or outside your home folder.
+
+## Setup recommendations
+
+When Set Up Mac opens a backup, it asks DevCloud cloud what this Mac can install. The request holds the chip type (Apple silicon or Intel), the macOS version, which package manager is installed (Homebrew, MacPorts or none) and the backup's Homebrew tool names. No paths, settings or files are sent. The answer is names and short notes only: which package manager to use and which version of each tool fits this macOS. DevCloud checks every name against strict patterns before using it, never runs anything the server sends, and falls back to its built-in rules when the cloud can't be reached.

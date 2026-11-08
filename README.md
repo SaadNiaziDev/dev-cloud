@@ -37,19 +37,29 @@ A new Mac takes a day of remembering: which Node versions, which Python, that on
 </p>
 
 1. **On your old Mac:** open DevCloud, sign in, and choose **Backup → Back Up Now**.
-2. **On your new Mac:** install [Homebrew](https://brew.sh) and DevCloud, then sign in with the same GitHub account. DevCloud opens **Set Up Mac** with your latest backup.
-3. Untick anything you don't want and choose **Install**. DevCloud shows what is already on this Mac, installs the rest with Homebrew, and marks each item as installed or not.
-4. Copy the **Finish in Terminal** commands for things Homebrew doesn't manage, such as `nvm install 22.11.0` or Cursor extensions.
+2. **On your new Mac:** install DevCloud and sign in with the same GitHub account. **Set Up Mac** opens with your latest backup and a **Ready check** that tells you exactly what this Mac still needs:
+   - **Apple Command Line Tools:** click **Install…** (Apple's small installer, about 5 minutes). You don't need the full Xcode app.
+   - **A package manager:** DevCloud asks DevCloud cloud what fits this Mac's chip and macOS version.
+     - Apple silicon on macOS 15 or later uses [Homebrew](https://brew.sh).
+     - Intel Macs, and Apple silicon on older macOS, use [MacPorts](https://www.macports.org/install.php). Homebrew's installer refuses Intel Macs ("only supported on Apple Silicon processors").
+   - Then click **Check Again**.
+3. Untick anything you don't want and choose **Install**.
+   - **Homebrew** installs inside DevCloud.
+   - **MacPorts** runs in a Terminal window, because it needs administrator rights; type your Mac password there. DevCloud never sees it and updates each item as it finishes.
+   - DevCloud picks versions that run on your macOS (for example an older Node.js on an older Mac). Anything with no version for your Mac says so instead of failing quietly.
+4. **Apps:** with Homebrew they install directly. With MacPorts, each app has a **Download…** button for the developer's site.
+5. **Extensions:** VS Code and Cursor extensions install with each editor's own tool once the editor is installed.
+6. Copy the **Finish in Terminal** commands for runtime versions, such as `nvm install 22.11.0`.
 
 To bring your settings too, choose apps under **Backup → Settings files** and set a password on the old Mac. On the new Mac, **Set Up Mac → Unlock…** asks for that password and restores the files you pick; anything they replace is kept beside them.
 
-Homebrew installs its current versions, not necessarily the ones you had. Apps that ask for your password, and formulae from third-party taps, may need installing from Terminal; **Show Log** says why. Prefer to run it yourself? **Save Setup File…** gives you a `Brewfile` for `brew bundle`. Keys, tokens and password files are never included.
+Package managers install their current versions, not necessarily the exact ones you had. Prefer to run it yourself? **Save Setup File…** gives you a `Brewfile` for `brew bundle`. Keys, tokens and password files are never included.
 
 ## Install
 
 Download `DevCloud.dmg` from the [latest release](https://github.com/SaadNiaziDev/dev-cloud/releases), drag DevCloud to Applications, and sign in with GitHub. DevCloud needs an account; it doesn't scan or show anything until you sign in.
 
-The preview is not notarized yet, so macOS blocks the first launch. Open it once with **right-click → Open**, or go to **System Settings → Privacy & Security → Open Anyway**. Check the download against the SHA-256 checksum in the release notes.
+The preview is not notarized yet, so macOS blocks the first launch. Open DevCloud once, then go to **System Settings → Privacy & Security**, scroll down and click **Open Anyway**. (On macOS 15 and later, right-click → Open no longer skips this.) Check the download against the SHA-256 checksum in the release notes.
 
 ## Privacy
 
