@@ -78,6 +78,7 @@ pub struct ScanPaths {
     pub home: Option<PathBuf>,
     pub path: Vec<PathBuf>,
     pub brew_prefixes: Vec<PathBuf>,
+    pub macports_prefix: Option<PathBuf>,
     pub system_version: PathBuf,
     pub application_dirs: Vec<PathBuf>,
 }
@@ -118,6 +119,7 @@ impl ScanPaths {
                     .map(|p| std::env::split_paths(&p).collect())
                     .unwrap_or_default(),
                 brew_prefixes: Vec::new(),
+                macports_prefix: None,
                 system_version: PathBuf::new(),
                 application_dirs,
             };
@@ -135,6 +137,7 @@ impl ScanPaths {
                     .map(|p| std::env::split_paths(&p).collect())
                     .unwrap_or_default(),
                 brew_prefixes: vec!["/opt/homebrew".into(), "/usr/local".into()],
+                macports_prefix: Some("/opt/local".into()),
                 system_version: "/System/Library/CoreServices/SystemVersion.plist".into(),
                 application_dirs,
             }
@@ -233,6 +236,12 @@ where
             &mut report.warnings,
         );
     }
+    let macports = paths
+        .macports_prefix
+        .as_deref()
+        .map_or_else(BTreeMap::new, |prefix| {
+            macports_inventory(prefix, &mut found, &mut report.warnings)
+        });
     progress(ScanProgress {
         message: "Checking runtime managers and editor extensions",
         completed: 0,
@@ -263,6 +272,14 @@ where
                     PathStatus::AlsoOnPath
                 };
                 let resolved = fs::canonicalize(&candidate).unwrap_or(candidate);
+                if let Some((tool, instance)) = macports.get(&resolved) {
+                    if tool == canonical(name) {
+                        if let Some(resource) = found.get_mut(&(tool.clone(), instance.clone())) {
+                            mark_path(resource, status);
+                            continue;
+                        }
+                    }
+                }
                 let known = resolved.ancestors().find_map(|ancestor| {
                     let key = (canonical(name).to_string(), identity(ancestor));
                     found.get_mut(&key).map(|resource: &mut Resource| {
@@ -330,6 +347,135 @@ where
     report.resources = found.into_values().collect();
     report.normalize();
     report
+}
+
+#[cfg(target_os = "macos")]
+fn macports_inventory(
+    prefix: &Path,
+    found: &mut BTreeMap<(String, String), Resource>,
+    warnings: &mut Vec<String>,
+) -> BTreeMap<PathBuf, (String, String)> {
+    use rusqlite::{Connection, OpenFlags};
+
+    let registry = prefix.join("var/macports/registry/registry.db");
+    match fs::symlink_metadata(&registry) {
+        Ok(metadata) if metadata.is_file() => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return BTreeMap::new(),
+        _ => {
+            warnings.push("Unable to read MacPorts registry".into());
+            return BTreeMap::new();
+        }
+    }
+    let read = || -> rusqlite::Result<_> {
+        let db = Connection::open_with_flags(&registry, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        db.busy_timeout(std::time::Duration::from_millis(100))?;
+        db.pragma_update(None, "trusted_schema", false)?;
+        let registry = db.unchecked_transaction()?;
+        let mut statement = registry.prepare(
+            "SELECT id, name, version FROM ports WHERE state = 'installed' AND requested = 1 ORDER BY id LIMIT 5001",
+        )?;
+        let ports = statement
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                ))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut statement = registry.prepare(
+            "SELECT f.id, f.actual_path FROM files f JOIN ports p ON f.id = p.id \
+             WHERE p.state = 'installed' AND p.requested = 1 AND f.active = 1 \
+             AND f.actual_path LIKE ?1 LIMIT 10001",
+        )?;
+        let pattern = format!("{}/bin/%", prefix.display());
+        let files = statement
+            .query_map([pattern], |row| {
+                Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok((ports, files))
+    };
+    let (ports, files) = match read() {
+        Ok(rows) => rows,
+        Err(_) => {
+            warnings.push("Unable to read MacPorts registry".into());
+            return BTreeMap::new();
+        }
+    };
+    if ports.len() > 5000 || files.len() > 10000 {
+        warnings.push("MacPorts inventory exceeded its entry limit".into());
+    }
+    let mut packages = BTreeMap::new();
+    for (row_id, name, version) in ports.into_iter().take(5000) {
+        if name.is_empty()
+            || name.len() > 110
+            || !name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b".-_+".contains(&b))
+        {
+            continue;
+        }
+        let name = name.to_ascii_lowercase();
+        let tool = macports_tool(&name).to_owned();
+        let (label, kind) = known(&tool).unwrap_or((&name, package_kind(&name)));
+        let instance = identity(&registry.join(row_id.to_string()));
+        let resource = Resource {
+            canonical_tool_id: tool.clone(),
+            display_name: label.into(),
+            kind: kind.into(),
+            version: Some(version),
+            installation_provider: Some("macports".into()),
+            provider_package_id: Some(name),
+            installation_instance_id: instance.clone(),
+            discovery_adapter: "macports".into(),
+            evidence: vec!["active requested package in MacPorts registry".into()],
+            path_status: None,
+            installation_path: None,
+        };
+        let key = (tool, instance);
+        packages.insert(row_id, key.clone());
+        found.insert(key, resource);
+    }
+    let prefix = fs::canonicalize(prefix).unwrap_or_else(|_| prefix.to_owned());
+    files
+        .into_iter()
+        .take(10000)
+        .filter_map(|(id, path)| {
+            let path = fs::canonicalize(path).ok()?;
+            path.starts_with(&prefix)
+                .then_some((path, packages.get(&id)?.clone()))
+        })
+        .collect()
+}
+
+#[cfg(target_os = "macos")]
+fn macports_tool(name: &str) -> &str {
+    if name
+        .strip_prefix("nodejs")
+        .is_some_and(|v| !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit()))
+    {
+        return "nodejs";
+    }
+    if name
+        .strip_prefix("python3")
+        .is_some_and(|v| v.bytes().all(|b| b.is_ascii_digit()))
+    {
+        return "python";
+    }
+    if name.strip_prefix("postgresql").is_some_and(|v| {
+        let version = v.strip_suffix("-server").unwrap_or(v);
+        !version.is_empty() && version.bytes().all(|b| b.is_ascii_digit())
+    }) {
+        return "postgresql";
+    }
+    if name.starts_with("mariadb-") {
+        return "mariadb";
+    }
+    if name.starts_with("py") && name.ends_with("-awscli2") {
+        return "awscli";
+    }
+    canonical(name)
 }
 
 #[cfg(target_os = "windows")]

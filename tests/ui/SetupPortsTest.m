@@ -40,11 +40,12 @@ int main(void) {
         Check([SetupPortCandidates(@"python@3.12") isEqual:@[@"python312"]], @"python@3.12 maps to python312");
         Check([SetupPortCandidates(@"postgresql@16").firstObject isEqual:@"postgresql16-server"], @"postgresql@16 maps to its server port");
         Check([SetupPortCandidates(@"openjdk@17").firstObject isEqual:@"openjdk17"], @"openjdk@17 maps to openjdk17");
+        Check([SetupPortCandidates(@"mariadb@11.8") isEqual:@[@"mariadb-11.8"]] && !SetupPortCandidates(@"mariadb").count && SetupPortNote(@"mariadb"), @"MariaDB uses the requested version line or shows manual guidance");
         Check([SetupPortCandidates(@"gh") isEqual:@[@"gh"]], @"Same-name tools pass through");
         Check(SetupPortCandidates(@"evil'; rm -rf ~").count == 0 && SetupPortCandidates(@"a/b").count == 0, @"Unsafe names never reach the script");
         Check(SetupPortIsLibrary(@"libpng") && SetupPortIsLibrary(@"icu4c@78") && SetupPortIsLibrary(@"openssl@3") && !SetupPortIsLibrary(@"git") && !SetupPortIsLibrary(@"ffmpeg"), @"Libraries are recognised");
         Check([SetupAppDownload(@"visual-studio-code")[@"url"] hasPrefix:@"https://code.visualstudio.com"] && !SetupAppDownload(@"unknown-app") && !SetupAppDownload(@"../x"), @"Only reviewed app links are offered");
-        NSSet *installed = SetupInstalledPorts(@"The following ports are currently installed:\n  git @2.47.0_0+credential_osxkeychain (active)\n  nodejs22 @22.11.0_0 (active)\n");
+        NSSet *installed = SetupInstalledPorts(@"The following ports are currently installed:\n  git @2.47.0_0+credential_osxkeychain (active)\n  nodejs22 @22.11.0_0 (active)\n  nodejs24 @24.0.0_0\n");
         Check([installed isEqual:([NSSet setWithArray:@[@"git", @"nodejs22"]])], @"Installed ports are read from port output");
 
         // Script content.
@@ -66,13 +67,24 @@ int main(void) {
             @"command_line_tools": @{@"note": @"Command Line Tools are enough."},
             @"formulae": @[@{@"name": @"node", @"candidates": @[@"nodejs22", @"evil'; rm -rf ~"], @"library": @NO},
                            @{@"name": @"nvm", @"candidates": @[], @"library": @NO, @"note": @"nvm is a shell script."},
+                           @{@"name": @"mariadb", @"candidates": @[@"mariadb", @"mariadb-11.8"]},
                            @{@"name": @"libfoo", @"candidates": @[@"libfoo"], @"library": @YES},
                            @{@"name": @"bad name", @"candidates": @[@"x"]}]});
         Check([advice[@"candidates"][@"node"] isEqual:@[@"nodejs22"]], @"Unsafe recommended names are dropped");
+        Check([advice[@"candidates"][@"mariadb"] isEqual:@[@"mariadb-11.8"]], @"Compatibility advice cannot select the legacy MariaDB port");
+        NSString *databaseScript = SetupPortsScript(@[@"mariadb", @"mariadb@11.8"], @{@"mariadb": @[@"mariadb"]}, NO, @"/p", @"/s", @"/r");
+        Check(![databaseScript containsString:@"install 'mariadb' "] && [databaseScript containsString:@"install 'mariadb@11.8' 'mariadb-11.8'"], @"The installer never invokes the legacy port");
         Check([advice[@"candidates"][@"nvm"] count] == 0 && [advice[@"notes"][@"nvm"] containsString:@"shell script"], @"Not-packaged tools carry a note");
         Check([advice[@"libraries"] containsObject:@"libfoo"] && !advice[@"candidates"][@"bad name"], @"Libraries are flagged and bad formula names ignored");
         Check([advice[@"recommended"] isEqual:@"macports"] && advice[@"managerNote"] && advice[@"toolsNote"], @"Package manager advice is read");
         Check(!SetupParseRecommendations(@{@"version": @2, @"formulae": @[]}) && !SetupParseRecommendations(@"x"), @"Unknown responses are ignored");
+        NSDictionary *v2 = @{@"version": @2, @"package_manager": @{@"use": @"macports"}, @"items": @[
+            @{@"name": @"node", @"kind": @"formula", @"status": @"older", @"needs_build": @NO, @"note": @"Installs Node.js 22", @"install": @[@"bad\n", @"nodejs22"]},
+            @{@"name": @"cursor", @"kind": @"cask", @"status": @"manual", @"needs_build": @NO, @"install": @[@"cursor"]},
+        ]};
+        NSDictionary *plan = SetupParsePlan(v2, @"macports");
+        Check(!SetupParsePlan(v2, @"homebrew") && [plan[@"brew:node"][@"candidates"] isEqual:@[@"nodejs22"]] &&
+              [plan[@"brew:node"][@"status"] isEqual:@"older"] && [plan[@"cask:cursor"][@"candidates"] count] == 0, @"The plan is scoped to the active manager and never executes invalid or manual candidates");
         NSString *advised = SetupPortsScript(@[@"node", @"nvm"], advice[@"candidates"], NO, @"/opt/local/bin/port", @"/usr/bin/sudo", @"/tmp/r");
         Check([advised containsString:@"install 'node' 'nodejs22'\n"] && ![advised containsString:@"install 'nvm'"] && ![advised containsString:@"rm -rf"], @"The script uses recommendations and skips tools with none");
 
@@ -82,7 +94,7 @@ int main(void) {
         NSString *log = [directory stringByAppendingPathComponent:@"installed"];
         NSString *fakePort = Tool(directory, @"port", [NSString stringWithFormat:
             @"if [ \"$2\" = info ]; then case \"$4\" in nodejs24|nodejs22|git|python312) exit 0;; *) exit 1;; esac; fi\n"
-            @"if [ \"$2\" = -b ] && [ \"$3\" = install ]; then [ \"$4\" = python312 ] && exit 1; echo \"$4\" >> '%@'; exit 0; fi\n"
+            @"if [ \"$2\" = -b ] && [ \"$3\" = install ]; then if [ \"$4\" = python312 ]; then echo 'Binary-only mode requested with no usable archive sites configured' >&2; exit 1; fi; echo \"$4\" >> '%@'; exit 0; fi\n"
             @"if [ \"$2\" = install ]; then echo \"$3\" >> '%@'; exit 0; fi\nexit 0\n", log, log]);
         NSString *fakeSudo = Tool(directory, @"sudo", @"[ \"$1\" = -v ] && exit 0\n[ \"$1\" = -n ] && exit 0\nexec \"$@\"\n");
         setenv("DEVCLOUD_SUDO_PATH", fakeSudo.UTF8String, 1);

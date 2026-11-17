@@ -53,7 +53,25 @@ A new Mac takes a day of remembering: which Node versions, which Python, that on
 
 To bring your settings too, choose apps under **Backup → Settings files** and set a password on the old Mac. On the new Mac, **Set Up Mac → Unlock…** asks for that password and restores the files you pick; anything they replace is kept beside them.
 
-Package managers install their current versions, not necessarily the exact ones you had. Prefer to run it yourself? **Save Setup File…** gives you a `Brewfile` for `brew bundle`. Keys, tokens and password files are never included.
+Review the package names before installing. A package manager installs the available release of the selected package. **Save Setup File…** gives you a `Brewfile` for `brew bundle`.
+
+**Sign-ins to check** lists tools that may need fresh authorization. The optional
+**Cursor · GitHub MCP connection** settings entry transfers a supported OAuth
+connection. Authorize it in Cursor after restoring. The transfer excludes the
+source config’s headers, commands and environment variables.
+
+### Plan a move between macOS and Windows
+
+```sh
+devcloud-agent scan --local --inspect-editor-settings --format json --output inventory.json
+devcloud-agent plan-restore inventory.json windows
+```
+
+Run the second command on the destination to include its installed tools in the
+plan. Use `macos` for a Mac destination. The local plan lists package commands,
+VS Code extensions, and supported editor preferences to merge manually. On
+Windows, approve one supported tool by running
+`devcloud-agent install-windows-package inventory.json git`.
 
 ## Install
 
@@ -65,7 +83,7 @@ The preview is not notarized yet, so macOS blocks the first launch. Open DevClou
 
 - Discovery reads file and folder metadata. It never runs your tools or reads source code, `.env` files or keys.
 - Monitoring, workspace folders and automatic backup are off until you turn them on. Backups upload only when you choose Back Up Now or enable automatic backup.
-- Backups hold only tool names, versions and sources, plus your Mac's OS version and chip. Paths, workspaces and configuration stay on your Mac. Delete backups or your whole account from the app at any time. Details: [Cloud backup](CLOUD_BACKUP.md).
+- Inventory backups include tool names, versions, sources, and the Mac’s OS version and chip. Selected configuration travels in an encrypted settings vault. Workspace metadata stays local. Delete backups or your account from the app at any time. [Cloud backup](CLOUD_BACKUP.md).
 
 ## Not ready yet
 

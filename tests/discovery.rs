@@ -8,6 +8,7 @@ fn paths(root: &Path) -> ScanPaths {
         home: Some(root.join("home")),
         path: vec![root.join("bin")],
         brew_prefixes: vec![root.join("brew")],
+        macports_prefix: Some(root.join("ports")),
         system_version: root.join("system.plist"),
         application_dirs: vec![root.join("Applications")],
     }
@@ -70,6 +71,57 @@ fn scan_reports_progress_from_start_through_completion() {
     assert!(events.contains(&"Reading package manager inventory"));
     assert!(events.contains(&"Checking executable locations"));
     assert_eq!(events.last(), Some(&"Scan complete"));
+}
+
+#[test]
+fn reads_active_requested_macports_packages_and_attributes_path_tools() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let mut paths = paths(root);
+    let prefix = paths.macports_prefix.as_ref().unwrap();
+    let registry = prefix.join("var/macports/registry");
+    let bin = prefix.join("bin");
+    fs::create_dir_all(&registry).unwrap();
+    fs::create_dir_all(&bin).unwrap();
+    let node = bin.join("node");
+    fs::write(&node, "do not execute").unwrap();
+    fs::set_permissions(&node, fs::Permissions::from_mode(0o755)).unwrap();
+    paths.path = vec![bin];
+    let db = rusqlite::Connection::open(registry.join("registry.db")).unwrap();
+    db.execute_batch(
+        "CREATE TABLE ports (id INTEGER PRIMARY KEY, name TEXT, version TEXT, state TEXT, requested INTEGER);
+        CREATE TABLE files (id INTEGER, actual_path TEXT, active INTEGER);
+        INSERT INTO ports VALUES (1, 'nodejs22', '22.11.0', 'installed', 1),
+            (2, 'nodejs22', '22.10.0', 'imaged', 1), (3, 'libuv', '1.0', 'installed', 0),
+            (4, 'py313-awscli2', '2.39.3', 'installed', 1);",
+    ).unwrap();
+    db.execute(
+        "INSERT INTO files VALUES (1, ?1, 1)",
+        [node.to_str().unwrap()],
+    )
+    .unwrap();
+    let report = scan(&paths, false);
+    let ports: Vec<_> = report
+        .resources
+        .iter()
+        .filter(|item| item.installation_provider.as_deref() == Some("macports"))
+        .collect();
+    assert_eq!(ports.len(), 2);
+    assert!(ports.iter().any(
+        |item| item.canonical_tool_id == "awscli" && item.version.as_deref() == Some("2.39.3")
+    ));
+    let nodes: Vec<_> = report
+        .resources
+        .iter()
+        .filter(|item| item.canonical_tool_id == "nodejs")
+        .collect();
+    assert_eq!(nodes.len(), 1);
+    assert_eq!(nodes[0].provider_package_id.as_deref(), Some("nodejs22"));
+    assert_eq!(nodes[0].version.as_deref(), Some("22.11.0"));
+    assert!(nodes[0].path_status.is_some());
+    assert!(nodes[0].installation_path.is_none());
 }
 
 #[test]

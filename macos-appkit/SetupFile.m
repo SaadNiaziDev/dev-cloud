@@ -55,32 +55,37 @@ static NSDictionary *Validated(NSDictionary *inventory, NSError **error) {
 // Items in a fixed order: formulae, apps, VS Code extensions, runtime steps, Cursor extensions.
 static NSArray<NSDictionary *> *Collect(NSDictionary *validated, BOOL *commandLineTools) {
     NSMutableDictionary<NSString *, NSDictionary *> *items = [NSMutableDictionary dictionary];
-    void (^add)(NSString *, NSString *, NSString *) = ^(NSString *kind, NSString *name, NSString *line) { items[line] = Item(kind, name, line); };
+    void (^add)(NSString *, NSString *, NSString *, id) = ^(NSString *kind, NSString *name, NSString *line, id version) {
+        NSMutableDictionary *entry = [Item(kind, name, line) mutableCopy];
+        if (Full(version, VersionPattern)) entry[@"version"] = version;
+        NSDictionary *existing = items[line];
+        if (!existing || (entry[@"version"] && (!existing[@"version"] || [entry[@"version"] compare:existing[@"version"] options:NSNumericSearch] == NSOrderedDescending))) items[line] = entry;
+    };
     for (NSDictionary *item in validated[@"resources"]) {
         NSString *tool = item[@"canonical_tool_id"];
         NSString *provider = [item[@"installation_provider"] isKindOfClass:NSString.class] ? item[@"installation_provider"] : @"";
         id version = item[@"version"];
         if ([tool hasPrefix:@"vscode-extension:"]) {
             NSString *identifier = [tool substringFromIndex:17];
-            if (Full(identifier, ExtensionPattern)) add(@"vscode", identifier, [NSString stringWithFormat:@"vscode \"%@\"", identifier]);
+            if (Full(identifier, ExtensionPattern)) add(@"vscode", identifier, [NSString stringWithFormat:@"vscode \"%@\"", identifier], version);
         } else if ([tool hasPrefix:@"cursor-extension:"]) {
             NSString *identifier = [tool substringFromIndex:17];
-            if (Full(identifier, ExtensionPattern)) add(@"cursor", identifier, [@"# cursor --install-extension " stringByAppendingString:identifier]);
-            add(@"cask", @"cursor", @"cask \"cursor\"");
+            if (Full(identifier, ExtensionPattern)) add(@"cursor", identifier, [@"# cursor --install-extension " stringByAppendingString:identifier], version);
+            add(@"cask", @"cursor", @"cask \"cursor\"", nil);
         } else if ([provider isEqual:@"homebrew_cask"]) {
-            if (Full(tool, FormulaPattern)) add(@"cask", tool, [NSString stringWithFormat:@"cask \"%@\"", tool]);
+            if (Full(tool, FormulaPattern)) add(@"cask", tool, [NSString stringWithFormat:@"cask \"%@\"", tool], version);
         } else if ([tool isEqual:@"vscode"]) {
-            add(@"cask", @"visual-studio-code", @"cask \"visual-studio-code\"");
+            add(@"cask", @"visual-studio-code", @"cask \"visual-studio-code\"", version);
         } else if ([tool isEqual:@"cursor"] && ![provider isEqual:@"homebrew_formula"]) {
-            add(@"cask", @"cursor", @"cask \"cursor\"");
-        } else if ([provider isEqual:@"homebrew_formula"] || [provider isEqual:@"homebrew"]) {
+            add(@"cask", @"cursor", @"cask \"cursor\"", version);
+        } else if ([@[@"homebrew_formula", @"homebrew", @"macports"] containsObject:provider]) {
             NSString *formula = Formula(tool, version);
-            if (formula) add(@"brew", formula, [NSString stringWithFormat:@"brew \"%@\"", formula]);
+            if (formula) add(@"brew", formula, [NSString stringWithFormat:@"brew \"%@\"", formula], version);
         } else if ([provider isEqual:@"macos_system"] || [provider isEqual:@"xcode"]) {
             if (commandLineTools) *commandLineTools = YES;
         } else {
             NSString *step = ManagerStep(tool, provider, version);
-            if (step) add(@"step", step, [@"# " stringByAppendingString:step]);
+            if (step) add(@"step", step, [@"# " stringByAppendingString:step], version);
         }
     }
     return [items.allValues sortedArrayUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {

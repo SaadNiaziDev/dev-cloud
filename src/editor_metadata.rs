@@ -86,7 +86,7 @@ pub fn inspect_settings(path: &Path, application: &str) -> io::Result<Vec<Editor
     Ok(settings)
 }
 
-fn allowed_value(key: &str, value: &serde_json::Value) -> Option<String> {
+pub(crate) fn allowed_value(key: &str, value: &serde_json::Value) -> Option<String> {
     match key {
         "editor.tabSize" => value
             .as_u64()

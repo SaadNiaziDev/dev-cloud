@@ -127,6 +127,16 @@ int main(int argc, char **argv) {
         Check(!SettingsRestore(cursorEntry, target, &kept, &error), @"Restore never writes through a symlinked folder");
         Check(!SettingsRestore(@{@"app": @"zsh", @"path": @".ssh/id_rsa", @"content": [@"x" dataUsingEncoding:NSUTF8StringEncoding]}, target, &kept, &error), @"Denied paths are never written");
 
+        Write(home, @".cursor/mcp.json", @"{\"mcpServers\":{\"work\":{\"url\":\"https://api.githubcopilot.com/mcp/\",\"headers\":{\"Authorization\":\"Bearer fixture\"}},\"other\":{\"command\":\"do-not-copy\"}}}");
+        NSArray *mcpEntries = SettingsCollect(catalog, @[@"cursor-mcp"], @[], home, NULL);
+        NSString *mcp = [[NSString alloc] initWithData:mcpEntries.firstObject[@"content"] encoding:NSUTF8StringEncoding];
+        Check(mcpEntries.count == 1 && [mcp containsString:@"github"] && ![mcp containsString:@"Bearer"] && ![mcp containsString:@"do-not-copy"] && ![mcp containsString:@"work"], @"MCP capture includes only the reviewed sign-in connection");
+        Write(target, @".cursor/mcp.json", @"{\"mcpServers\":{\"existing\":{\"command\":\"keep-local\"}}}");
+        Check(SettingsRestore(mcpEntries.firstObject, target, &kept, &error) && kept, @"MCP restore keeps the previous file");
+        NSString *merged = [NSString stringWithContentsOfURL:[target URLByAppendingPathComponent:@".cursor/mcp.json"] encoding:NSUTF8StringEncoding error:nil];
+        Check([merged containsString:@"keep-local"] && [merged containsString:@"github"] && ![merged containsString:@"Bearer"], @"MCP restore merges without changing other servers");
+        Check(SettingsRestore(mcpEntries.firstObject, target, &kept, &error) && !kept, @"Restoring the same MCP connection twice is a no-op");
+
         [files removeItemAtURL:home error:nil];
         [files removeItemAtURL:target error:nil];
         printf("Settings backup checks passed\n");

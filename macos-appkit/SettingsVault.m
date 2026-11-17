@@ -131,11 +131,17 @@ NSString *SettingsVaultStoredPassword(void) {
 
 BOOL SettingsVaultStorePassword(NSString *password, NSError **error) {
     if (password.length < SettingsVaultMinimumPasswordLength) { if (error) *error = Failure(@"Use a password of at least 10 characters."); return NO; }
-    SecItemDelete((__bridge CFDictionaryRef)Query());
-    NSMutableDictionary *item = [Query() mutableCopy];
-    item[(__bridge id)kSecValueData] = [password dataUsingEncoding:NSUTF8StringEncoding];
-    item[(__bridge id)kSecAttrAccessible] = (__bridge id)kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly;
-    OSStatus status = SecItemAdd((__bridge CFDictionaryRef)item, NULL);
+    NSData *data = [password dataUsingEncoding:NSUTF8StringEncoding];
+    if (!data) { if (error) *error = Failure(@"This password can’t be stored."); return NO; }
+    NSDictionary *values = @{(__bridge id)kSecValueData: data};
+    NSDictionary *query = Query();
+    OSStatus status = SecItemUpdate((__bridge CFDictionaryRef)query, (__bridge CFDictionaryRef)values);
+    if (status == errSecItemNotFound) {
+        NSMutableDictionary *item = [query mutableCopy];
+        [item addEntriesFromDictionary:values];
+        item[(__bridge id)kSecAttrAccessible] = (__bridge id)kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly;
+        status = SecItemAdd((__bridge CFDictionaryRef)item, NULL);
+    }
     if (status != errSecSuccess && error) *error = Failure(@"Keychain didn’t save the settings password.");
     return status == errSecSuccess;
 }

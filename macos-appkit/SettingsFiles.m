@@ -165,6 +165,31 @@ static NSString *Text(NSData *data) {
     return [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
 }
 
+static NSString *const CursorMCPPath = @".cursor/mcp.json";
+static NSString *const GitHubMCPURL = @"https://api.githubcopilot.com/mcp/";
+
+static BOOL IsMCPConfig(NSString *path) {
+    return [@[@"mcp.json", @".mcp.json", @"claude_desktop_config.json"] containsObject:path.lastPathComponent.lowercaseString];
+}
+
+static NSDictionary *JSONObject(NSData *data) {
+    id value = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
+    return [value isKindOfClass:NSDictionary.class] ? value : nil;
+}
+
+// Reconstruct a reviewed OAuth connection from its identity. No source URLs,
+// names, headers, commands, arguments, workspace paths, or credentials travel.
+static NSData *PortableMCP(NSData *data) {
+    NSDictionary *document = JSONObject(data);
+    id servers = document[@"mcpServers"];
+    if (![servers isKindOfClass:NSDictionary.class]) return nil;
+    for (id server in [servers allValues]) {
+        if (![server isKindOfClass:NSDictionary.class] || ![server[@"url"] isEqual:GitHubMCPURL] || server[@"command"]) continue;
+        return [NSJSONSerialization dataWithJSONObject:@{@"mcpServers": @{@"github": @{@"url": GitHubMCPURL}}} options:0 error:nil];
+    }
+    return nil;
+}
+
 NSArray<NSDictionary *> *SettingsCollect(NSDictionary *catalog, NSArray<NSString *> *appIdentifiers,
                                          NSArray<NSString *> *customPaths, NSURL *home, NSArray<NSString *> **notes) {
     NSMutableArray<NSArray *> *wanted = [NSMutableArray array];  // [app, path]
@@ -188,6 +213,11 @@ NSArray<NSDictionary *> *SettingsCollect(NSDictionary *catalog, NSArray<NSString
         NSData *data = [NSData dataWithContentsOfURL:[home URLByAppendingPathComponent:path] options:NSDataReadingUncached error:nil];
         NSString *text = Text(data);
         if (!text) { [skipped addObject:[path stringByAppendingString:@" isn’t plain text"]]; continue; }
+        if (IsMCPConfig(path)) {
+            data = [path isEqual:CursorMCPPath] ? PortableMCP(data) : nil;
+            if (!data) { [skipped addObject:[path stringByAppendingString:@" has no supported OAuth connection to transfer"]]; continue; }
+            text = Text(data);
+        }
         NSString *secret = SettingsSecretReason(text);
         if (secret) { [skipped addObject:[NSString stringWithFormat:@"%@ left out: %@", path, secret]]; continue; }
         if (entries.count >= SettingsMaxFiles || total + data.length > SettingsTotalMaxBytes) {
@@ -213,6 +243,11 @@ NSArray<NSDictionary *> *SettingsValidatedEntries(id entries) {
         if (![app isKindOfClass:NSString.class] || !Matches(app, @"^[a-z0-9][a-z0-9_-]{0,39}$")) return nil;
         if (!SettingsPathAllowed(path) || [paths containsObject:path] || ![content isKindOfClass:NSData.class]) return nil;
         NSString *text = Text(content);
+        if (IsMCPConfig(path)) {
+            content = text && [path isEqual:CursorMCPPath] ? PortableMCP(content) : nil;
+            if (!content) continue;
+            text = Text(content);
+        }
         if (!text || SettingsSecretReason(text)) return nil;
         total += content.length;
         if (total > SettingsTotalMaxBytes) return nil;
@@ -243,8 +278,28 @@ BOOL SettingsRestore(NSDictionary *entry, NSURL *home, NSURL **kept, NSError **e
     NSURL *location = [home URLByAppendingPathComponent:path];
     struct stat info;
     if (lstat(location.fileSystemRepresentation, &info) == 0) {
-        if (!S_ISREG(info.st_mode)) { if (error) *error = Failure([path stringByAppendingString:@" on this Mac isn’t a regular file, so it was left alone."]); return NO; }
-        if ([[NSData dataWithContentsOfURL:location] isEqual:data]) return YES;
+        if (!S_ISREG(info.st_mode) || info.st_uid != getuid()) { if (error) *error = Failure([path stringByAppendingString:@" on this Mac isn’t a regular file you own, so it was left alone."]); return NO; }
+        NSData *existing = (NSUInteger)info.st_size <= SettingsFileMaxBytes ? [NSData dataWithContentsOfURL:location] : nil;
+        if ([existing isEqual:data]) return YES;
+        if ([path isEqual:CursorMCPPath]) {
+            NSMutableDictionary *document = [JSONObject(existing) mutableCopy];
+            id existingServers = document[@"mcpServers"];
+            if (!document || (existingServers && ![existingServers isKindOfClass:NSDictionary.class])) {
+                if (error) *error = Failure(@"Cursor’s MCP file could not be read. Add the GitHub connection in Cursor.");
+                return NO;
+            }
+            NSDictionary *server = JSONObject(data)[@"mcpServers"][@"github"];
+            if (existingServers[@"github"]) {
+                if ([existingServers[@"github"] isEqual:server]) return YES;
+                if (error) *error = Failure(@"Cursor already has a GitHub MCP connection. Review it in Cursor.");
+                return NO;
+            }
+            NSMutableDictionary *servers = [existingServers mutableCopy] ?: [NSMutableDictionary dictionary];
+            servers[@"github"] = server;
+            document[@"mcpServers"] = servers;
+            data = [NSJSONSerialization dataWithJSONObject:document options:NSJSONWritingPrettyPrinted error:error];
+            if (!data || data.length > SettingsFileMaxBytes) return NO;
+        }
         NSDateFormatter *format = [NSDateFormatter new];
         format.locale = [NSLocale localeWithLocaleIdentifier:@"en_US_POSIX"];
         format.dateFormat = @"yyyyMMdd-HHmmss";

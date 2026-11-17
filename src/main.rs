@@ -5,13 +5,14 @@ use devcloud_agent::{
     mcp_metadata::{self, McpServer},
     model::Report,
     path_extras::{self, PathExecutable},
+    portable_setup,
     workspace::{self, Workspace},
 };
 use serde::Serialize;
 use std::{
     env,
     fs::OpenOptions,
-    io::{self, Write},
+    io::{self, Read, Write},
     path::PathBuf,
     process::ExitCode,
 };
@@ -41,6 +42,38 @@ fn run() -> Result<(), String> {
             "platform: {}\narchitecture: {}",
             env::consts::OS,
             env::consts::ARCH
+        );
+        return Ok(());
+    }
+    if command == "plan-restore" || command == "install-windows-package" {
+        let path = args
+            .next()
+            .ok_or("This command requires an inventory path")?;
+        let install = command == "install-windows-package";
+        let value = args.next().ok_or(if install {
+            "Specify one tool from the reviewed plan"
+        } else {
+            "plan-restore requires macos or windows"
+        })?;
+        let target = if install { "windows" } else { &value };
+        if args.next().is_some() {
+            return Err("Too many arguments".into());
+        }
+        let mut bytes = Vec::new();
+        std::fs::File::open(path)
+            .and_then(|file| file.take(1_048_577).read_to_end(&mut bytes))
+            .map_err(|error| error.to_string())?;
+        if bytes.len() > 1_048_576 {
+            return Err("Inventory is too large".into());
+        }
+        let destination = (target == env::consts::OS).then(|| scan(&ScanPaths::current(), false));
+        let plan = portable_setup::plan_for_destination(&bytes, target, destination.as_ref())?;
+        if install {
+            return plan.install_windows_package(&value);
+        }
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&plan).map_err(|e| e.to_string())?
         );
         return Ok(());
     }
@@ -266,5 +299,5 @@ fn inspect_local_metadata(
 }
 
 fn print_help() {
-    println!("Usage: devcloud-agent [scan] [--tools] [--format json] [--include-paths] [--progress] [--local] [--output FILE]\n       devcloud-agent doctor\n\n--tools          Show recognized developer tools and editors\n--format json    Output JSON\n--include-paths  Include installation paths\n--progress       Write scan progress to stderr\n--local          Include opt-in local-only metadata (JSON only)\n--history-dir D  Save the scan in D and report changes (needs --local)\n--output FILE    Create a report file\n--help           Show this help\n\nLaunch DevCloud.app (macOS) for the desktop interface.");
+    println!("Usage: devcloud-agent [scan] [--tools] [--format json] [--include-paths] [--progress] [--local] [--output FILE]\n       devcloud-agent doctor\n       devcloud-agent plan-restore INVENTORY macos|windows\n       devcloud-agent install-windows-package INVENTORY TOOL\n\n--tools          Show recognized developer tools and editors\n--format json    Output JSON\n--include-paths  Include installation paths\n--progress       Write scan progress to stderr\n--local          Include opt-in local-only metadata (JSON only)\n--history-dir D  Save the scan in D and report changes (needs --local)\n--output FILE    Create a report file\n--help           Show this help\n\nLaunch DevCloud.app (macOS) for the desktop interface.");
 }

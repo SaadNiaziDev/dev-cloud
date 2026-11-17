@@ -9,6 +9,7 @@
 
 static NSString *const KindTitles[] = {@"Command-line tools", @"Apps", @"VS Code extensions", @"Cursor extensions"};
 static NSString *const InstallKinds[] = {@"brew", @"cask", @"vscode", @"cursor"};
+static NSString *const LastSetupBackup = @"DevCloudLastSetupBackup";
 
 @implementation SetupPage {
     PageScrollView *_scroll;
@@ -37,6 +38,9 @@ static NSString *const InstallKinds[] = {@"brew", @"cask", @"vscode", @"cursor"}
     BOOL _libraryDefaultsApplied;
     NSDictionary *_recommendations;      // validated cloud advice for this Mac, or nil
     NSString *_recommendationsKey;
+    NSDictionary *_plannedItems;
+    NSDictionary *_brewPackages;
+    BOOL _checkingPlan;
 }
 
 - (instancetype)initWithHost:(id<PageHost>)host {
@@ -63,6 +67,8 @@ static NSString *const InstallKinds[] = {@"brew", @"cask", @"vscode", @"cursor"}
     if (!_backupIdentifier && backups.count) {
         NSDictionary *chosen = backups.firstObject;
         for (NSDictionary *backup in backups) if (![backup[@"this_mac"] boolValue]) { chosen = backup; break; }
+        NSString *previous = [NSUserDefaults.standardUserDefaults stringForKey:LastSetupBackup];
+        for (NSDictionary *backup in backups) if ([backup[@"identifier"] isEqual:previous]) { chosen = backup; break; }
         [self load:chosen[@"identifier"]];
     }
     [self reload];
@@ -70,7 +76,16 @@ static NSString *const InstallKinds[] = {@"brew", @"cask", @"vscode", @"cursor"}
 
 - (void)load:(NSString *)identifier {
     _backupIdentifier = identifier;
+    [NSUserDefaults.standardUserDefaults setObject:identifier forKey:LastSetupBackup];
     _backup = nil;
+    _plannedItems = nil;
+    _recommendations = nil;
+    _recommendationsKey = nil;
+    _brewPackages = nil;
+    _checkingPlan = NO;
+    _installer = nil;
+    _ports = nil;
+    _extensions = nil;
     _error = nil;
     _loading = YES;
     [_skipped removeAllObjects];
@@ -138,6 +153,8 @@ static NSString *const InstallKinds[] = {@"brew", @"cask", @"vscode", @"cursor"}
     }
     NSView *settings = [self settingsSection];
     if (settings) [sections addObject:settings];
+    NSView *signIns = [self signInSection];
+    if (signIns) [sections addObject:signIns];
     NSView *manual = [self manualSteps];
     if (manual) [sections addObject:manual];
     [sections addObject:WrappingLabel(@"Package managers install their current versions, which may be newer than your backup. Keys, tokens and password files are never part of a backup.", 12, ThemeFaintColor())];
@@ -185,8 +202,9 @@ static NSString *const InstallKinds[] = {@"brew", @"cask", @"vscode", @"cursor"}
         [actions addObject:PushButton(_ports.running ? @"Stop Waiting" : @"Stop", NO, self, @selector(stop:))];
     } else {
         if (_installer.finished) [actions insertObject:PushButton(@"Show Log", NO, self, @selector(showLog:)) atIndex:0];
-        if (_ports.finished && _ports.needsBuild.count) {
-            [actions insertObject:PushButton([NSString stringWithFormat:@"Build %lu from Source…", (unsigned long)_ports.needsBuild.count], NO, self, @selector(buildFromSource:)) atIndex:0];
+        NSUInteger builds = [self sourceBuildItems].count;
+        if (builds) {
+            [actions insertObject:PushButton([NSString stringWithFormat:@"Build %lu from Source…", (unsigned long)builds], NO, self, @selector(buildFromSource:)) atIndex:0];
         }
         [actions addObject:_install];
     }
@@ -275,6 +293,12 @@ static NSString *const InstallKinds[] = {@"brew", @"cask", @"vscode", @"cursor"}
                 break;
             case SetupItemWaiting: break;
         }
+    } else if ([self planFor:item]) {
+        NSDictionary *plan = [self planFor:item];
+        NSString *package = [plan[@"candidates"] firstObject];
+        text = [plan[@"needsBuild"] boolValue] ? @"Manual setup · requires a source build" :
+            (package ? [NSString stringWithFormat:@"%@%@", [plan[@"status"] isEqual:@"older"] ? @"Older version · " : @"", package] : @"Manual setup");
+        status.toolTip = plan[@"note"];
     } else if ([item[@"kind"] isEqual:@"brew"] && _environment.backend == SetupBackendMacPorts && ![self portsFor:item[@"name"]].count &&
                (_recommendations[@"notes"][item[@"name"]] || SetupPortNote(item[@"name"]))) {
         text = _recommendations[@"notes"][item[@"name"]] ?: SetupPortNote(item[@"name"]);
@@ -338,6 +362,7 @@ static NSString *const InstallKinds[] = {@"brew", @"cask", @"vscode", @"cursor"}
     } else {
         _summary.stringValue = count ? [NSString stringWithFormat:@"%lu to install", (unsigned long)count] : @"Nothing selected";
         _progress.stringValue = [NSString stringWithFormat:@"%lu of %lu items from this backup are already on this Mac.", (unsigned long)present, (unsigned long)installable];
+        if (_checkingPlan) _progress.stringValue = @"Checking package compatibility for this Mac…";
     }
     _install.title = count ? [NSString stringWithFormat:@"Install %lu…", (unsigned long)count] : @"Install…";
     _install.enabled = count > 0 && !self.running && !self.model.scanning;
@@ -351,10 +376,19 @@ static NSString *const InstallKinds[] = {@"brew", @"cask", @"vscode", @"cursor"}
     NSString *kind = item[@"kind"], *name = item[@"name"];
     if ([kind isEqual:@"vscode"] || [kind isEqual:@"cursor"]) return _extensions ? [_extensions stateFor:name] : SetupItemWaiting;
     if (_ports && [kind isEqual:@"brew"]) return [_ports stateFor:name];
-    return _installer ? [_installer stateFor:name] : SetupItemWaiting;
+    return _installer ? [_installer stateFor:_brewPackages[item[@"line"]] ?: name] : SetupItemWaiting;
+}
+
+- (NSDictionary *)planFor:(NSDictionary *)item {
+    return _plannedItems[[NSString stringWithFormat:@"%@:%@", item[@"kind"], item[@"name"]]];
 }
 
 - (NSArray<NSString *> *)portsFor:(NSString *)formula {
+    NSDictionary *plan = _plannedItems[[@"brew:" stringByAppendingString:formula]];
+    if (plan) {
+        NSString *candidate = [plan[@"candidates"] firstObject];
+        return candidate ? @[candidate] : @[];
+    }
     return _recommendations[@"candidates"][formula] ?: SetupPortCandidates(formula);
 }
 
@@ -367,21 +401,55 @@ static NSString *const InstallKinds[] = {@"brew", @"cask", @"vscode", @"cursor"}
 - (void)requestRecommendations {
     SetupEnvironment *env = _environment;
     NSString *version = [env.macOSVersion rangeOfString:@"^[0-9]{1,2}(\\.[0-9]{1,2}){0,2}$" options:NSRegularExpressionSearch].location != NSNotFound ? env.macOSVersion : nil;
-    NSString *key = [NSString stringWithFormat:@"%@|%ld|%@|%d", _backupIdentifier, (long)env.backend, env.macOSVersion, env.appleSilicon];
+    NSString *key = [NSString stringWithFormat:@"%@|%ld|%@|%d|%d", _backupIdentifier, (long)env.backend, env.macOSVersion, env.appleSilicon, env.commandLineTools];
     if (!version || !_backupIdentifier || [key isEqual:_recommendationsKey]) return;
     _recommendationsKey = key;
+    _plannedItems = nil;
+    _recommendations = nil;
+    _checkingPlan = env.backend != SetupBackendNone;
     NSMutableArray *formulae = [NSMutableArray array];
     for (NSDictionary *item in _items) if ([item[@"kind"] isEqual:@"brew"] && formulae.count < 2000) [formulae addObject:item[@"name"]];
-    NSDictionary *request = @{@"architecture": env.appleSilicon ? @"aarch64" : @"x86_64", @"os_version": version,
-                              @"backend": env.backend == SetupBackendHomebrew ? @"homebrew" : (env.backend == SetupBackendMacPorts ? @"macports" : @"none"),
+    NSString *manager = env.backend == SetupBackendHomebrew ? @"homebrew" : (env.backend == SetupBackendMacPorts ? @"macports" : @"none");
+    NSString *arch = env.appleSilicon ? @"aarch64" : @"x86_64";
+    NSDictionary *request = @{@"architecture": arch, @"os_version": version,
+                              @"backend": manager,
                               @"formulae": formulae};
     __weak SetupPage *weakSelf = self;
-    [_account setupRecommendations:request completion:^(NSDictionary *payload, NSError *error) {
+    void (^receiveLegacy)(NSDictionary *, NSError *) = ^(NSDictionary *payload, NSError *error) {
         SetupPage *page = weakSelf;
         NSDictionary *parsed = SetupParseRecommendations(payload);
-        if (!page || !parsed || ![key isEqual:page->_recommendationsKey]) return;
+        if (!page || ![key isEqual:page->_recommendationsKey]) return;
+        page->_checkingPlan = NO;
         page->_recommendations = parsed;
         if (!page.running) page->_libraryDefaultsApplied = NO;
+        page->_version++;
+        [page reload];
+    };
+    if ([manager isEqual:@"none"]) { [_account setupRecommendations:request completion:receiveLegacy]; return; }
+    NSMutableArray *items = [NSMutableArray array];
+    for (NSDictionary *item in _items) {
+        NSString *kind = [item[@"kind"] isEqual:@"brew"] ? @"formula" : ([item[@"kind"] isEqual:@"cask"] ? @"cask" : nil);
+        if (!kind || items.count >= 600 || [item[@"name"] length] > 80) continue;
+        NSMutableDictionary *entry = [@{@"kind": kind, @"name": item[@"name"]} mutableCopy];
+        NSString *wanted = item[@"version"];
+        if (wanted.length <= 40 && [wanted rangeOfString:@"\\A[0-9A-Za-z][0-9A-Za-z._+-]*\\z" options:NSRegularExpressionSearch].location != NSNotFound && wanted.length) entry[@"version"] = wanted;
+        [items addObject:entry];
+    }
+    NSMutableDictionary *planRequest = [@{@"target": @{@"architecture": arch, @"os_version": version, @"package_manager": manager,
+                                                        @"command_line_tools": @(env.commandLineTools)}, @"items": items, @"verify": @YES} mutableCopy];
+    NSDictionary *source = _backup[@"host"];
+    NSString *sourceVersion = source[@"os_version"], *sourceArch = source[@"architecture"];
+    if ([sourceVersion isKindOfClass:NSString.class] && [@[@"aarch64", @"x86_64"] containsObject:sourceArch ?: @""] &&
+        [sourceVersion rangeOfString:@"\\A[0-9]{1,2}(\\.[0-9]{1,2}){0,2}\\z" options:NSRegularExpressionSearch].location != NSNotFound) {
+        planRequest[@"source"] = @{@"architecture": sourceArch, @"os_version": sourceVersion};
+    }
+    [_account setupPlan:planRequest completion:^(NSDictionary *payload, NSError *error) {
+        SetupPage *page = weakSelf;
+        if (!page || ![key isEqual:page->_recommendationsKey]) return;
+        NSDictionary *plan = SetupParsePlan(payload, manager);
+        if (!plan) { [page->_account setupRecommendations:request completion:receiveLegacy]; return; }
+        page->_checkingPlan = NO;
+        page->_plannedItems = plan;
         page->_version++;
         [page reload];
     }];
@@ -391,8 +459,11 @@ static NSString *const InstallKinds[] = {@"brew", @"cask", @"vscode", @"cursor"}
 - (BOOL)canInstall:(NSDictionary *)item {
     NSString *kind = item[@"kind"];
     if ([kind isEqual:@"vscode"] || [kind isEqual:@"cursor"]) return _environment.editors[kind] != nil;
+    if (_checkingPlan) return NO;
     // Package managers build some tools from source, which needs Apple's Command Line Tools.
     if (!_environment.commandLineTools) return NO;
+    NSDictionary *planned = [self planFor:item];
+    if (planned) return ![planned[@"needsBuild"] boolValue] && [planned[@"candidates"] count] > 0;
     if ([_ports.missing containsObject:item[@"name"]] || [_ports.needsBuild containsObject:item[@"name"]]) return NO;
     if ([kind isEqual:@"cask"]) return _environment.backend == SetupBackendHomebrew;
     if ([kind isEqual:@"brew"]) return _environment.backend == SetupBackendHomebrew ||
@@ -405,6 +476,16 @@ static NSString *const InstallKinds[] = {@"brew", @"cask", @"vscode", @"cursor"}
     NSMutableArray *result = [NSMutableArray array];
     for (NSDictionary *item in items) {
         BOOL present = [item[@"installed"] boolValue];
+        NSString *package = [[self planFor:item][@"candidates"] firstObject];
+        if (package && _environment.backend == SetupBackendHomebrew && self.model.report) {
+            NSString *provider = [item[@"kind"] isEqual:@"cask"] ? @"homebrew_cask" : @"homebrew_formula";
+            present = NO;
+            for (NSDictionary *installed in self.model.report[@"resources"]) {
+                if ([installed[@"installation_provider"] isEqual:provider] && [installed[@"provider_package_id"] isEqual:package]) { present = YES; break; }
+            }
+        } else if (package && _environment.backend == SetupBackendMacPorts && [item[@"kind"] isEqual:@"brew"]) {
+            present = [_installedPorts containsObject:package.lowercaseString];
+        }
         if (!present && [item[@"kind"] isEqual:@"brew"] && _installedPorts.count) {
             for (NSString *candidate in [self portsFor:item[@"name"]]) if ([_installedPorts containsObject:candidate.lowercaseString]) present = YES;
         }
@@ -429,7 +510,8 @@ static NSString *const InstallKinds[] = {@"brew", @"cask", @"vscode", @"cursor"}
 }
 
 - (void)refreshEnvironment {
-    _environment = SetupEnvironment.current;
+    SetupEnvironment *probe = SetupEnvironment.current;
+    _environment = probe;
     NSURL *port = _environment.macPorts;
     if (!port) { _installedPorts = nil; return; }
     __weak SetupPage *weakSelf = self;
@@ -450,7 +532,7 @@ static NSString *const InstallKinds[] = {@"brew", @"cask", @"vscode", @"cursor"}
         NSSet *installed = SetupInstalledPorts(output);
         dispatch_async(dispatch_get_main_queue(), ^{
             SetupPage *page = weakSelf;
-            if (!page) return;
+            if (!page || page->_environment != probe) return;
             page->_installedPorts = installed;
             page->_version++;
             [page reload];
@@ -523,13 +605,30 @@ static NSString *const InstallKinds[] = {@"brew", @"cask", @"vscode", @"cursor"}
 
 #pragma mark Settings files
 
+- (NSView *)signInSection {
+    NSSet *tools = [NSSet setWithArray:[_backup[@"resources"] valueForKey:@"canonical_tool_id"] ?: @[]];
+    NSMutableArray *rows = [NSMutableArray array];
+    NSDictionary *labels = @{@"gh": @"GitHub CLI", @"awscli": @"AWS CLI", @"kubectl": @"Kubernetes", @"docker": @"Docker registries"};
+    for (NSString *tool in @[@"gh", @"awscli", @"kubectl", @"docker"]) {
+        if ([tools containsObject:tool]) [rows addObject:WrappingLabel(labels[tool], 13, ThemeTextColor())];
+    }
+    for (NSDictionary *entry in _settings) {
+        if ([entry[@"path"] isEqual:@".cursor/mcp.json"]) {
+            [rows addObject:WrappingLabel(@"GitHub MCP · authorize in Cursor after restoring the connection", 13, ThemeTextColor())];
+            break;
+        }
+    }
+    if (!rows.count) return nil;
+    return SectionWithHeader(SectionHeader(@"Sign-ins to check", @"Use your existing account or credential provider", nil), PaddedPanel(VStack(8, rows), 14));
+}
+
 - (NSView *)settingsSection {
     if (!SettingsVaultWellFormed(_backup[@"settings_vault"])) return nil;
     if (!_settings) {
         NSButton *unlock = PushButton(_unlocking ? @"Unlocking…" : @"Unlock…", YES, self, @selector(unlockSettings:));
         unlock.enabled = !_unlocking;
         return SectionWithHeader(SectionHeader(@"Settings files", @"Encrypted with the password you set on your old Mac", nil),
-            [self card:@"Settings are locked" body:@"Enter your settings password to see the shell, editor and terminal settings in this backup and choose which to restore." actions:@[unlock]]);
+            [self card:@"Settings are locked" body:@"Use the password from the Mac that made this backup. If that Mac still has the settings, you can make a new backup with a new password." actions:@[unlock]]);
     }
     NSMutableArray *rows = [NSMutableArray array];
     NSDictionary *names = [self appNames];
@@ -571,10 +670,13 @@ static NSString *const InstallKinds[] = {@"brew", @"cask", @"vscode", @"cursor"}
     alert.window.initialFirstResponder = field;
     [alert addButtonWithTitle:@"Unlock"];
     [alert addButtonWithTitle:@"Cancel"];
+    NSString *savedPassword = SettingsVaultStoredPassword();
+    if (savedPassword.length) [alert addButtonWithTitle:@"Use Saved Password"];
     [alert beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse response) {
-        if (response != NSAlertFirstButtonReturn) return;
+        if (response != NSAlertFirstButtonReturn && response != NSAlertThirdButtonReturn) return;
         NSDictionary *vault = self->_backup[@"settings_vault"];
-        NSString *password = field.stringValue, *identifier = self->_backupIdentifier;
+        NSString *password = response == NSAlertThirdButtonReturn ? savedPassword : field.stringValue;
+        NSString *identifier = self->_backupIdentifier;
         self->_unlocking = YES;
         self->_version++;
         [self reload];
@@ -643,7 +745,17 @@ static NSString *const InstallKinds[] = {@"brew", @"cask", @"vscode", @"cursor"}
 - (void)refresh:(id)sender { [_account refreshBackups]; }
 - (void)showBackup:(id)sender { [self.host showPage:PageBackup]; }
 - (void)openHomebrew:(id)sender { [NSWorkspace.sharedWorkspace openURL:[NSURL URLWithString:@"https://brew.sh"]]; }
-- (void)checkAgain:(id)sender { _libraryDefaultsApplied = NO; [self refreshEnvironment]; _version++; [self reload]; }
+- (void)checkAgain:(id)sender {
+    if (self.running) return;
+    _libraryDefaultsApplied = NO;
+    _recommendationsKey = nil;
+    _plannedItems = nil;
+    _recommendations = nil;
+    [self refreshEnvironment];
+    [self.model scan];
+    _version++;
+    [self reload];
+}
 - (void)saveFile:(id)sender { SaveSetupFile(self.window, self.host, _backup); }
 
 - (void)toggleItem:(NSButton *)sender {
@@ -673,8 +785,18 @@ static NSString *const InstallKinds[] = {@"brew", @"cask", @"vscode", @"cursor"}
 
 - (void)install:(id)sender {
     NSArray *selected = self.selectedItems;
-    if (!selected.count || _installer.running) return;
-    NSArray *names = [selected valueForKey:@"name"];
+    if (!selected.count || self.running) return;
+    NSMutableArray<NSString *> *names = [NSMutableArray array];
+    NSMutableDictionary *packages = [NSMutableDictionary dictionary];
+    NSMutableDictionary *portsByName = [_recommendations[@"candidates"] mutableCopy] ?: [NSMutableDictionary dictionary];
+    for (NSDictionary *item in selected) {
+        NSDictionary *plan = [self planFor:item];
+        NSString *package = [plan[@"candidates"] firstObject];
+        [names addObject:package ?: item[@"name"]];
+        if (!package) continue;
+        packages[item[@"line"]] = package;
+        if ([item[@"kind"] isEqual:@"brew"]) portsByName[item[@"name"]] = @[package];
+    }
     NSString *list = [[names subarrayWithRange:NSMakeRange(0, MIN((NSUInteger)6, names.count))] componentsJoinedByString:@", "];
     if (names.count > 6) list = [list stringByAppendingFormat:@" and %lu more", (unsigned long)(names.count - 6)];
     NSAlert *alert = [NSAlert new];
@@ -682,27 +804,35 @@ static NSString *const InstallKinds[] = {@"brew", @"cask", @"vscode", @"cursor"}
     alert.messageText = [NSString stringWithFormat:@"Install %lu items%@?", (unsigned long)selected.count, ports ? @" with MacPorts" : (_environment.backend == SetupBackendHomebrew ? @" with Homebrew" : @"")];
     alert.informativeText = ports
         ? [NSString stringWithFormat:@"%@.\n\nA Terminal window opens and runs MacPorts. macOS asks for your Mac password there; DevCloud never sees it. Keep DevCloud open to follow each item. Extensions install with each editor’s own tool.", list]
-        : [NSString stringWithFormat:@"%@.\n\nThey install at their current versions. This can take a while; keep DevCloud open. Apps that need your password may need installing from Terminal afterwards.", list];
+        : [NSString stringWithFormat:@"%@.\n\nHomebrew installs the available release of each selected package. Apps that need your password may need installing from Terminal afterwards.", list];
     [alert addButtonWithTitle:@"Install"];
     [alert addButtonWithTitle:@"Cancel"];
     [alert beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse response) {
-        if (response == NSAlertFirstButtonReturn) [self startInstall:selected];
+        if (response == NSAlertFirstButtonReturn) [self startInstall:selected packages:packages portsByName:portsByName];
     }];
 }
 
-- (void)startInstall:(NSArray *)selected {
+- (void)startInstall:(NSArray *)selected packages:(NSDictionary *)packages portsByName:(NSDictionary *)portsByName {
     NSPredicate *extensions = [NSPredicate predicateWithFormat:@"kind IN %@", @[@"vscode", @"cursor"]];
     NSArray *editorItems = [selected filteredArrayUsingPredicate:extensions];
     NSArray *packageItems = [selected filteredArrayUsingPredicate:[NSCompoundPredicate notPredicateWithSubpredicate:extensions]];
     __weak SetupPage *weakSelf = self;
     NSError *error = nil;
     if (packageItems.count && _environment.backend == SetupBackendMacPorts) {
-        SetupPortsInstaller *ports = [[SetupPortsInstaller alloc] initWithItems:packageItems portPath:_environment.macPorts candidates:_recommendations[@"candidates"] buildFromSource:NO];
+        SetupPortsInstaller *ports = [[SetupPortsInstaller alloc] initWithItems:packageItems portPath:_environment.macPorts candidates:portsByName buildFromSource:NO];
         ports.onChange = ^{ [weakSelf installerChanged:nil]; };
         _ports = ports;
         if (![ports start:&error]) { _ports = nil; [self.host toast:@"Couldn’t start MacPorts" detail:error.localizedDescription]; return; }
     } else if (packageItems.count && _environment.backend == SetupBackendHomebrew) {
-        SetupInstaller *installer = [[SetupInstaller alloc] initWithItems:packageItems];
+        NSMutableArray *brewItems = [NSMutableArray array];
+        for (NSDictionary *item in packageItems) {
+            NSString *package = packages[item[@"line"]];
+            if (!package) { [brewItems addObject:item]; continue; }
+            [brewItems addObject:@{@"kind": item[@"kind"], @"name": package,
+                                  @"line": [NSString stringWithFormat:@"%@ \"%@\"", item[@"kind"], package]}];
+        }
+        _brewPackages = packages;
+        SetupInstaller *installer = [[SetupInstaller alloc] initWithItems:brewItems];
         installer.onChange = ^{ [weakSelf installerChanged:nil]; };
         _installer = installer;
         if (![installer start:&error]) { _installer = nil; [self.host toast:@"Couldn’t start the install" detail:error.localizedDescription]; return; }
@@ -731,22 +861,39 @@ static NSString *const InstallKinds[] = {@"brew", @"cask", @"vscode", @"cursor"}
     [self updateSummary];
 }
 
-- (void)buildFromSource:(id)sender {
-    NSArray *names = _ports.needsBuild;
+- (NSArray *)sourceBuildItems {
     NSMutableArray *items = [NSMutableArray array];
-    for (NSDictionary *item in _items) if ([names containsObject:item[@"name"]] && [item[@"kind"] isEqual:@"brew"]) [items addObject:item];
+    if (_environment.backend != SetupBackendMacPorts || !_environment.commandLineTools) return items;
+    for (NSDictionary *item in _items) {
+        if (![item[@"kind"] isEqual:@"brew"] || [item[@"installed"] boolValue] || [self stateFor:item] == SetupItemDone || [self isLibrary:item[@"name"]] || [_skipped containsObject:item[@"line"]]) continue;
+        NSDictionary *plan = [self planFor:item];
+        if ([_ports.needsBuild containsObject:item[@"name"]] || ([plan[@"needsBuild"] boolValue] && [plan[@"candidates"] count])) [items addObject:item];
+    }
+    return items;
+}
+
+- (void)buildFromSource:(id)sender {
+    NSArray *items = [self sourceBuildItems];
     if (!items.count) return;
+    NSMutableDictionary *candidates = [NSMutableDictionary dictionary];
+    NSMutableArray *packages = [NSMutableArray array];
+    for (NSDictionary *item in items) {
+        NSString *package = [_ports portFor:item[@"name"]] ?: [self portsFor:item[@"name"]].firstObject;
+        if (!package.length) return;
+        candidates[item[@"name"]] = @[package];
+        [packages addObject:package];
+    }
     NSAlert *alert = [NSAlert new];
     alert.messageText = [NSString stringWithFormat:@"Build %lu %@ from source?", (unsigned long)items.count, items.count == 1 ? @"tool" : @"tools"];
     alert.informativeText = [NSString stringWithFormat:@"%@.\n\nMacPorts has no ready-made package for this Mac, so it compiles them. Large tools can take hours and several GB of disk. You can stop with Control-C in Terminal.",
-                             [[items valueForKey:@"name"] componentsJoinedByString:@", "]];
+                             [packages componentsJoinedByString:@", "]];
     [alert addButtonWithTitle:@"Build"];
     [alert addButtonWithTitle:@"Cancel"];
     [alert beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse response) {
         if (response != NSAlertFirstButtonReturn) return;
         __weak SetupPage *weakSelf = self;
         SetupPortsInstaller *ports = [[SetupPortsInstaller alloc] initWithItems:items portPath:self->_environment.macPorts
-                                                                     candidates:self->_recommendations[@"candidates"] buildFromSource:YES];
+                                                                     candidates:candidates buildFromSource:YES];
         ports.onChange = ^{ [weakSelf installerChanged:nil]; };
         NSError *error = nil;
         self->_ports = ports;

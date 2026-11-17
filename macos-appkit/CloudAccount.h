@@ -59,4 +59,5 @@ NSURL *CloudValidatedURL(NSString *value);
 // What this Mac can install (package manager and per-tool versions), decided by the cloud so
 // compatibility rules update without an app release. Returns raw JSON; callers validate it.
 - (void)setupRecommendations:(NSDictionary *)request completion:(void (^)(NSDictionary *recommendations, NSError *error))completion;
+- (void)setupPlan:(NSDictionary *)request completion:(void (^)(NSDictionary *plan, NSError *error))completion;
 @end

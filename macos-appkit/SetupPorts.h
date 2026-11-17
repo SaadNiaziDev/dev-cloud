@@ -28,6 +28,7 @@ NSString *SetupPortNote(NSString *formula);
 // possibly empty), libraries (set), notes (formula → short text), managerNote, toolsNote,
 // recommended ("homebrew"/"macports"), or nil when the response isn't usable.
 NSDictionary *SetupParseRecommendations(id payload);
+NSDictionary *SetupParsePlan(id payload, NSString *manager);
 // Per formula: state (SetupItemState) and port, read from the results file text.
 NSDictionary<NSString *, NSDictionary *> *SetupPortsResults(NSString *text, BOOL *finished, BOOL *authenticationFailed);
 

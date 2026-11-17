@@ -22,7 +22,7 @@ NSData *CloudInventoryData(NSDictionary *report, NSUInteger *dropped, NSError **
     static NSSet *providers;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
-        providers = [NSSet setWithArray:@[@"homebrew", @"homebrew_formula", @"homebrew_cask", @"macos_system", @"xcode", @"nvm", @"pyenv",
+        providers = [NSSet setWithArray:@[@"homebrew", @"homebrew_formula", @"homebrew_cask", @"macports", @"macos_system", @"xcode", @"nvm", @"pyenv",
                                           @"volta", @"fnm", @"rustup", @"npm", @"pip", @"cargo", @"vscode", @"cursor"]];
     });
     if (dropped) *dropped = 0;

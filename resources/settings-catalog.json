@@ -18,6 +18,8 @@
     {"id": "cursor", "name": "Cursor", "group": "Editor",
      "files": ["Library/Application Support/Cursor/User/settings.json", "Library/Application Support/Cursor/User/keybindings.json"],
      "folders": [{"path": "Library/Application Support/Cursor/User/snippets", "suffixes": [".json", ".code-snippets"]}]},
+    {"id": "cursor-mcp", "name": "Cursor · GitHub MCP connection", "group": "Editor",
+     "files": [".cursor/mcp.json"]},
     {"id": "windsurf", "name": "Windsurf", "group": "Editor",
      "files": ["Library/Application Support/Windsurf/User/settings.json", "Library/Application Support/Windsurf/User/keybindings.json"],
      "folders": [{"path": "Library/Application Support/Windsurf/User/snippets", "suffixes": [".json", ".code-snippets"]}]},

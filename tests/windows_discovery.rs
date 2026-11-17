@@ -8,6 +8,7 @@ fn paths(root: &Path) -> ScanPaths {
         home: Some(root.join("home")),
         path: vec![root.join("bin")],
         brew_prefixes: vec![],
+        macports_prefix: None,
         system_version: Path::new("").to_path_buf(),
         application_dirs: vec![root.join("Applications/VS Code")],
     }

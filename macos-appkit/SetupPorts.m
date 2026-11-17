@@ -7,7 +7,12 @@ static NSError *Failure(NSString *message) {
 
 static BOOL SafeName(NSString *name) {
     return [name isKindOfClass:NSString.class] && name.length > 0 && name.length <= 80 &&
-        [name rangeOfString:@"^[A-Za-z0-9][A-Za-z0-9._@+-]*$" options:NSRegularExpressionSearch].location != NSNotFound;
+        [name rangeOfString:@"\\A[A-Za-z0-9][A-Za-z0-9._@+-]*\\z" options:NSRegularExpressionSearch].location != NSNotFound;
+}
+
+static BOOL SupportedPortName(NSString *name) {
+    // The unversioned port installs MariaDB 5.5, even for backups of newer releases.
+    return SafeName(name) && ![name.lowercaseString isEqual:@"mariadb"];
 }
 
 static NSString *Quote(NSString *value) {
@@ -18,6 +23,7 @@ static NSString *Quote(NSString *value) {
 
 NSString *SetupPortNote(NSString *formula) {
     NSDictionary *notes = @{
+        @"mariadb": @"Choose a compatible MariaDB version manually. The unversioned MacPorts package installs MariaDB 5.5.",
         @"mongodb-community": @"Install MongoDB from mongodb.com/try/download/community. MacPorts would compile it for hours.",
         @"nvm": @"nvm is a shell script, not a package. Install it from github.com/nvm-sh/nvm.",
     };
@@ -34,7 +40,7 @@ NSArray<NSString *> *SetupPortCandidates(NSString *formula) {
             @"openjdk": @[@"openjdk25", @"openjdk21", @"openjdk17"], @"sqlite": @[@"sqlite3"], @"openssl": @[@"openssl3"],
             @"openssl@3": @[@"openssl3"], @"gnupg": @[@"gnupg2"], @"pkgconf": @[@"pkgconfig"], @"pkg-config": @[@"pkgconfig"],
             @"make": @[@"gmake"], @"mongodb-community": @[], @"mongodb-database-tools": @[@"mongo-tools"],
-            @"mysql": @[@"mysql8"], @"imagemagick": @[@"ImageMagick"], @"awscli": @[@"py313-awscli2", @"py312-awscli2", @"awscli"],
+            @"mysql": @[@"mysql8"], @"mariadb": @[], @"imagemagick": @[@"ImageMagick"], @"awscli": @[@"py313-awscli2", @"py312-awscli2", @"awscli"],
         };
     });
     NSArray *mapped = map[formula];
@@ -49,6 +55,7 @@ NSArray<NSString *> *SetupPortCandidates(NSString *formula) {
         if ([base isEqual:@"python"]) return @[[NSString stringWithFormat:@"python%@%@", major, minor]];
         if ([base isEqual:@"postgresql"]) return @[[NSString stringWithFormat:@"postgresql%@-server", major], [@"postgresql" stringByAppendingString:major]];
         if ([base isEqual:@"node"]) return @[[@"nodejs" stringByAppendingString:major]];
+        if ([base isEqual:@"mariadb"]) return minor.length ? @[[NSString stringWithFormat:@"mariadb-%@.%@", major, minor]] : @[];
         return @[[NSString stringWithFormat:@"%@%@%@", base, major, minor], formula];
     }
     return @[formula];
@@ -118,7 +125,7 @@ NSSet<NSString *> *SetupInstalledPorts(NSString *output) {
     for (NSString *line in [output componentsSeparatedByCharactersInSet:NSCharacterSet.newlineCharacterSet]) {
         NSString *trimmed = [line stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
         NSString *name = [trimmed componentsSeparatedByString:@" "].firstObject;
-        if (SafeName(name) && [trimmed containsString:@"@"]) [ports addObject:name.lowercaseString];
+        if (SafeName(name) && [trimmed containsString:@"@"] && [trimmed hasSuffix:@"(active)"]) [ports addObject:name.lowercaseString];
     }
     return ports;
 }
@@ -129,7 +136,7 @@ static NSArray<NSString *> *Candidates(NSString *formula, NSDictionary<NSString 
     NSArray *chosen = overrides[formula] ?: SetupPortCandidates(formula);
     NSMutableArray *safe = [NSMutableArray array];
     if (!SafeName(formula)) return safe;
-    for (NSString *name in chosen) if (SafeName(name)) [safe addObject:name];
+    for (NSString *name in chosen) if (SupportedPortName(name)) [safe addObject:name];
     return safe;
 }
 
@@ -145,7 +152,9 @@ NSDictionary *SetupParseRecommendations(id payload) {
     for (NSDictionary *entry in payload[@"formulae"]) {
         if (![entry isKindOfClass:NSDictionary.class] || !SafeName(entry[@"name"]) || ![entry[@"candidates"] isKindOfClass:NSArray.class]) continue;
         NSMutableArray *ports = [NSMutableArray array];
-        for (NSString *port in entry[@"candidates"]) if (SafeName(port) && ports.count < 8) [ports addObject:port];
+        for (NSString *port in entry[@"candidates"]) {
+            if (SupportedPortName(port) && ports.count < 8) [ports addObject:port];
+        }
         candidates[entry[@"name"]] = ports;
         if ([entry[@"library"] isEqual:@YES]) [libraries addObject:entry[@"name"]];
         if (ShortText(entry[@"note"])) notes[entry[@"name"]] = entry[@"note"];
@@ -160,12 +169,38 @@ NSDictionary *SetupParseRecommendations(id payload) {
     return result;
 }
 
+NSDictionary *SetupParsePlan(id payload, NSString *manager) {
+    if (![payload isKindOfClass:NSDictionary.class] || ![payload[@"version"] isEqual:@2] ||
+        ![payload[@"items"] isKindOfClass:NSArray.class] || ![payload[@"package_manager"] isKindOfClass:NSDictionary.class]) return nil;
+    NSDictionary *packageManager = payload[@"package_manager"];
+    if (![packageManager[@"use"] isEqual:manager]) return nil;
+    BOOL macPorts = [manager isEqual:@"macports"];
+    NSSet *statuses = [NSSet setWithArray:@[@"same", @"newer", @"older", @"current", @"manual", @"unavailable"]];
+    NSMutableDictionary *rows = [NSMutableDictionary dictionary];
+    for (id entry in payload[@"items"]) {
+        if (![entry isKindOfClass:NSDictionary.class] || !SafeName(entry[@"name"]) || ![statuses containsObject:entry[@"status"] ?: NSNull.null] ||
+            ![entry[@"install"] isKindOfClass:NSArray.class] || ![entry[@"needs_build"] isKindOfClass:NSNumber.class]) continue;
+        NSString *kind = [entry[@"kind"] isEqual:@"formula"] ? @"brew" : ([entry[@"kind"] isEqual:@"cask"] ? @"cask" : nil);
+        if (!kind) continue;
+        NSMutableArray *candidates = [NSMutableArray array];
+        if (![@[@"manual", @"unavailable"] containsObject:entry[@"status"]]) {
+            for (id name in entry[@"install"]) {
+                if (candidates.count == 8) break;
+                if (macPorts ? SupportedPortName(name) : SafeName(name)) [candidates addObject:name];
+            }
+        }
+        NSString *key = [NSString stringWithFormat:@"%@:%@", kind, entry[@"name"]];
+        rows[key] = @{@"candidates": candidates, @"note": ShortText(entry[@"note"]) ?: @"", @"needsBuild": entry[@"needs_build"], @"status": entry[@"status"]};
+    }
+    return rows;
+}
+
 NSString *SetupPortsScript(NSArray<NSString *> *formulae, NSDictionary<NSString *, NSArray<NSString *> *> *overrides, BOOL buildFromSource, NSString *portPath, NSString *sudoPath, NSString *resultsPath) {
     NSMutableString *script = [NSMutableString stringWithString:@"#!/bin/bash\n"
         "# Written by DevCloud for one MacPorts install. It only installs the ports listed below.\n"];
     [script appendFormat:@"results=%@\nport=%@\nsudo=%@\n", Quote(resultsPath), Quote(portPath), Quote(sudoPath)];
     // -b: use ready-made packages only and fail instead of compiling for hours.
-    [script appendString:buildFromSource ? @"flags=(-N)\nunbuilt=fail\n" : @"flags=(-N -b)\nunbuilt=nobinary\n"];
+    [script appendString:buildFromSource ? @"flags=(-N)\nbinary_only=0\n" : @"flags=(-N -b)\nbinary_only=1\n"];
     NSMutableArray *lines = [NSMutableArray array];
     for (NSString *formula in formulae) {
         NSArray *candidates = Candidates(formula, overrides);
@@ -188,7 +223,11 @@ NSString *SetupPortsScript(NSArray<NSString *> *formulae, NSDictionary<NSString 
         "    if \"$port\" -q info --name \"$name\" >/dev/null 2>&1; then\n"
         "      echo \"installing $formula $name\" >> \"$results\"\n"
         "      echo; echo \"==> $name\"\n"
-        "      if \"$sudo\" \"$port\" \"${flags[@]}\" install \"$name\"; then echo \"ok $formula $name\" >> \"$results\"; else echo \"$unbuilt $formula $name\" >> \"$results\"; fi\n"
+        "      LC_ALL=C \"$sudo\" \"$port\" \"${flags[@]}\" install \"$name\" 2>&1 | /usr/bin/tee \"$results.last\"\n"
+        "      local code=${PIPESTATUS[0]} outcome=fail\n"
+        "      if [[ $code == 0 ]]; then outcome=ok\n"
+        "      elif [[ $binary_only == 1 ]] && /usr/bin/grep -Eq 'Binary-only mode requested with no usable archive sites configured|Failed to fetch archive for .*HTTP[^0-9]*404' \"$results.last\"; then outcome=nobinary; fi\n"
+        "      echo \"$outcome $formula $name\" >> \"$results\"\n"
         "      return\n"
         "    fi\n"
         "  done\n"
