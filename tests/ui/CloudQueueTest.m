@@ -62,18 +62,21 @@ int main(void) {
         Check(queue.count == 0 && calls == 1, @"Late callbacks cannot resume a signed-out queue");
         delayed = nil;
 
-        __block NSUInteger limitedCalls = 0;
-        [queue stop]; queue = nil;
-        queue = [[CloudUploadQueue alloc] initWithDirectory:root owner:@"session-a" transport:^(NSString *m, NSString *p, id j, NSData *b, CloudUploadReply r) {
-            limitedCalls++;
-            NSHTTPURLResponse *response = [[NSHTTPURLResponse alloc] initWithURL:[NSURL URLWithString:@"https://api.example.invalid"] statusCode:429 HTTPVersion:@"HTTP/1.1" headerFields:@{@"Retry-After": @"120"}];
-            r(429, @{@"error": @"rate_limit_exceeded"}, response);
-        }];
-        Check([queue enqueue:body device:device error:nil], @"A throttled backup queues");
-        Check(Wait(^BOOL(void) { return limitedCalls == 1 && !queue.uploading; }), @"Rate limit pauses the queue");
-        NSDictionary *disk = [NSPropertyListSerialization propertyListWithData:[NSData dataWithContentsOfURL:[root URLByAppendingPathComponent:@"queue.plist"]] options:0 format:NULL error:nil];
-        Check([disk[@"jobs"][0][@"next"] doubleValue] > NSDate.date.timeIntervalSince1970 + 100, @"Retry-After persists across restarts");
-        [queue stop]; queue = nil;
+        for (NSString *header in @[@"120", @"Thu, 31 Dec 2099 23:59:59 GMT"]) {
+            __block NSUInteger limitedCalls = 0;
+            [queue discard:nil]; [queue stop]; queue = nil;
+            queue = [[CloudUploadQueue alloc] initWithDirectory:root owner:@"session-a" transport:^(NSString *m, NSString *p, id j, NSData *b, CloudUploadReply r) {
+                limitedCalls++;
+                NSHTTPURLResponse *response = [[NSHTTPURLResponse alloc] initWithURL:[NSURL URLWithString:@"https://api.example.invalid"] statusCode:429 HTTPVersion:@"HTTP/1.1" headerFields:@{@"Retry-After": header}];
+                r(429, @{@"error": @"rate_limit_exceeded"}, response);
+            }];
+            Check([queue enqueue:body device:device error:nil], @"A throttled backup queues");
+            Check(Wait(^BOOL(void) { return limitedCalls == 1 && !queue.uploading; }), @"Rate limit pauses the queue");
+            NSDictionary *disk = [NSPropertyListSerialization propertyListWithData:[NSData dataWithContentsOfURL:[root URLByAppendingPathComponent:@"queue.plist"]] options:0 format:NULL error:nil];
+            Check([disk[@"jobs"][0][@"next"] doubleValue] > NSDate.date.timeIntervalSince1970 + 100, @"Retry-After persists across restarts");
+            [queue stop];
+        }
+        queue = nil;
         queue = [[CloudUploadQueue alloc] initWithDirectory:root owner:@"session-b" transport:transport];
         Check(queue.count == 0, @"A different session cannot inherit queued uploads");
 
@@ -130,6 +133,7 @@ int main(void) {
         [NSFileManager.defaultManager removeItemAtURL:[root URLByAppendingPathComponent:@"queue.plist"] error:nil];
         [NSFileManager.defaultManager createSymbolicLinkAtURL:[root URLByAppendingPathComponent:@"queue.plist"] withDestinationURL:outside error:nil];
         [queue stop]; queue = nil;
+        queue = nil;
         queue = [[CloudUploadQueue alloc] initWithDirectory:root owner:@"session-b" transport:transport];
         Check(queue.message != nil && ![queue enqueue:body device:device error:nil], @"Symlinked queue data fails closed");
         Check([queue discard:nil], @"Corrupt queue can be cleared without following the link");

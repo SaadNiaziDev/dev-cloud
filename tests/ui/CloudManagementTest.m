@@ -62,7 +62,11 @@
     if ([method isEqual:@"POST"] && [path isEqual:@"/v1/devices"]) completion(201, @{@"device": _connected.firstObject}, nil, nil);
     else if ([path isEqual:@"/api/auth/get-session"]) completion(200, @{@"user": @{@"email": @"fixture@example.invalid"}}, nil, nil);
     else if ([method isEqual:@"GET"] && [path isEqual:@"/v1/devices"]) completion(200, @{@"devices": _connected}, nil, nil);
-    else if ([path isEqual:@"/v1/snapshots"]) completion(200, @{@"snapshots": @[]}, nil, nil);
+    else if ([path isEqual:@"/v1/snapshots"]) completion(200, @{@"snapshots": @[
+        @{@"id": @"legacy", @"sha256": @"test"},
+        @{@"id": @"current", @"sha256": @"test", @"schema_version": @1, @"extra": @42},
+        @{@"id": @"future", @"sha256": @"test", @"schema_version": @2},
+    ]}, nil, nil);
     else if ([path hasPrefix:@"/v1/devices/"]) {
         NSString *identifier = path.lastPathComponent;
         _connected = [_connected filteredArrayUsingPredicate:[NSPredicate predicateWithBlock:^BOOL(NSDictionary *item, NSDictionary *bindings) { return ![item[@"id"] isEqual:identifier]; }]];
@@ -111,6 +115,7 @@ int main(void) {
         [account signInWithToken:@"fixture-session"];
         Check(account.state == CloudSignedIn && account.devices.count == 2, @"Connected Macs load from the account");
         Check([account.devices[0][@"this_mac"] boolValue], @"The current Mac is identified");
+        Check([[account.backups valueForKey:@"identifier"] isEqual:@[@"legacy", @"current"]], @"Legacy and extended v1 backup metadata remain readable");
         account.failSave = YES;
         [account setAutomaticBackupsEnabled:YES];
         Check(!account.automaticBackupsEnabled && [account.errorMessage containsString:@"Keychain"], @"Consent is not enabled when it cannot be saved");

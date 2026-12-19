@@ -489,7 +489,10 @@ static NSString *Architecture(void) {
             NSArray *rows = Get(payload, @"snapshots");
             for (NSDictionary *row in [rows isKindOfClass:NSArray.class] ? rows : nil) {
                 if (![row isKindOfClass:NSDictionary.class] || ![row[@"id"] isKindOfClass:NSString.class] || ![row[@"sha256"] isKindOfClass:NSString.class]) continue;
-                NSString *device = row[@"device_id"];
+                // Early servers may omit the version. An explicit unknown format
+                // cannot be restored by this client.
+                if (row[@"schema_version"] && ![row[@"schema_version"] isEqual:@1]) continue;
+                NSString *device = [row[@"device_id"] isKindOfClass:NSString.class] ? row[@"device_id"] : @"";
                 [backups addObject:@{
                     @"identifier": row[@"id"], @"sha256": row[@"sha256"], @"byte_count": [row[@"byte_count"] isKindOfClass:NSNumber.class] ? row[@"byte_count"] : @0,
                     @"created": ([row[@"created_at"] isKindOfClass:NSString.class] ? [dates dateFromString:row[@"created_at"]] : nil) ?: NSDate.distantPast,

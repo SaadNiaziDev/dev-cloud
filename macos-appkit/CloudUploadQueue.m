@@ -7,6 +7,21 @@ static NSError *QueueError(NSString *message) {
     return [NSError errorWithDomain:@"DevCloudCloud" code:3 userInfo:@{NSLocalizedDescriptionKey: message}];
 }
 
+static NSTimeInterval RetryDelay(NSString *header) {
+    if (!header.length) return 0;
+    if ([header rangeOfCharacterFromSet:[[NSCharacterSet characterSetWithCharactersInString:@"0123456789"] invertedSet]].location == NSNotFound)
+        return header.doubleValue;
+    NSDateFormatter *formatter = [NSDateFormatter new];
+    formatter.locale = [NSLocale localeWithLocaleIdentifier:@"en_US_POSIX"];
+    formatter.timeZone = [NSTimeZone timeZoneForSecondsFromGMT:0];
+    for (NSString *format in @[@"EEE, dd MMM yyyy HH:mm:ss 'GMT'", @"EEEE, dd-MMM-yy HH:mm:ss 'GMT'", @"EEE MMM d HH:mm:ss yyyy"]) {
+        formatter.dateFormat = format;
+        NSDate *date = [formatter dateFromString:header];
+        if (date) return date.timeIntervalSinceNow;
+    }
+    return 0;
+}
+
 @implementation CloudUploadQueue {
     CloudUploadStore *_store;
     NSMutableArray<NSDictionary *> *_jobs;
@@ -165,7 +180,7 @@ static NSError *QueueError(NSString *message) {
     BOOL transient = status == 0 || status == 408 || status == 425 || status == 429 || status >= 500 || expired ||
         incomplete;
     if ([Field(payload, @"error") isEqual:@"quota_exceeded"]) transient = NO;
-    NSTimeInterval delay = MAX(5u << MIN(attempts, 7u), [[response valueForHTTPHeaderField:@"Retry-After"] doubleValue]);
+    NSTimeInterval delay = MAX(5u << MIN(attempts, 7u), RetryDelay([response valueForHTTPHeaderField:@"Retry-After"]));
     job[@"attempts"] = @(attempts); job[@"blocked"] = @(!transient);
     job[@"next"] = @(NSDate.date.timeIntervalSince1970 + MIN(delay, 86400));
     if (expired) job[@"key"] = NSUUID.UUID.UUIDString.lowercaseString;
