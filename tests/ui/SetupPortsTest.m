@@ -85,6 +85,18 @@ int main(void) {
         NSDictionary *plan = SetupParsePlan(v2, @"macports");
         Check(!SetupParsePlan(v2, @"homebrew") && [plan[@"brew:node"][@"candidates"] isEqual:@[@"nodejs22"]] &&
               [plan[@"brew:node"][@"status"] isEqual:@"older"] && [plan[@"cask:cursor"][@"candidates"] count] == 0, @"The plan is scoped to the active manager and never executes invalid or manual candidates");
+        NSDictionary *assisted = SetupParsePlan(@{@"version": @2, @"package_manager": @{@"use": @"macports"}, @"items": @[
+            @{@"name": @"docker", @"kind": @"cask", @"status": @"manual", @"needs_build": @NO, @"install": @[], @"note": @"Install Docker Desktop from docker.com.",
+              @"link": @"https://www.docker.com/products/docker-desktop/", @"alternatives": @[
+                @{@"title": @"Docker CLI", @"note": @"Only the command-line client.", @"install": @[@"docker", @"bad name; rm -rf /"]},
+                @{@"title": @"Insecure", @"note": @"Plain http.", @"link": @"http://example.com"},
+                @{@"title": @"Hidden port", @"note": @"Odd.", @"link": @"https://example.com:8443/x"},
+                @{@"title": @"Colima", @"note": @"Runs containers.", @"link": @"https://github.com/abiosoft/colima"}]}]}, @"macports");
+        NSDictionary *docker = assisted[@"cask:docker"];
+        Check([docker[@"candidates"] count] == 0 && [docker[@"link"] hasPrefix:@"https://www.docker.com"] && [docker[@"alternatives"] count] == 2 &&
+              [docker[@"alternatives"][0][@"install"] isEqual:@[@"docker"]] && [docker[@"advice"] containsString:@"Alternatives:"] &&
+              ![docker[@"advice"] containsString:@"rm -rf"] && ![docker[@"advice"] containsString:@"http://"] && ![docker[@"advice"] containsString:@"8443"],
+              @"Assistant alternatives are validated, shown only, and never become install candidates");
         NSString *advised = SetupPortsScript(@[@"node", @"nvm"], advice[@"candidates"], NO, @"/opt/local/bin/port", @"/usr/bin/sudo", @"/tmp/r");
         Check([advised containsString:@"install 'node' 'nodejs22'\n"] && ![advised containsString:@"install 'nvm'"] && ![advised containsString:@"rm -rf"], @"The script uses recommendations and skips tools with none");
 

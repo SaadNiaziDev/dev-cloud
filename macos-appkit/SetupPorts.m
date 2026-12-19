@@ -169,6 +169,44 @@ NSDictionary *SetupParseRecommendations(id payload) {
     return result;
 }
 
+// An https link that shows where it goes: no credentials, ports or bare addresses.
+static NSString *SafeLink(id value) {
+    if (![value isKindOfClass:NSString.class] || [value length] > 200) return nil;
+    NSURLComponents *url = [NSURLComponents componentsWithString:value];
+    if (![url.scheme isEqual:@"https"] || url.user || url.password || url.port || ![url.host containsString:@"."] ||
+        [url.host rangeOfString:@"\\A[0-9.]+\\z" options:NSRegularExpressionSearch].location != NSNotFound) return nil;
+    return url.string;
+}
+
+// The assistant's other options for an item, shown to the user and never installed by DevCloud.
+static NSArray<NSDictionary *> *Alternatives(id value) {
+    NSMutableArray *options = [NSMutableArray array];
+    for (id entry in [value isKindOfClass:NSArray.class] ? value : @[]) {
+        if (options.count == 3 || ![entry isKindOfClass:NSDictionary.class]) continue;
+        NSString *title = ShortText(entry[@"title"]), *note = ShortText(entry[@"note"]), *link = SafeLink(entry[@"link"]);
+        NSMutableArray *names = [NSMutableArray array];
+        for (id name in [entry[@"install"] isKindOfClass:NSArray.class] ? entry[@"install"] : @[]) if (SafeName(name) && names.count < 3) [names addObject:name];
+        if (!title || !note || (!link && !names.count)) continue;
+        NSMutableDictionary *option = [@{@"title": title, @"note": note} mutableCopy];
+        if (link) option[@"link"] = link;
+        if (names.count) option[@"install"] = names;
+        [options addObject:option];
+    }
+    return options;
+}
+
+static NSString *AdviceText(NSString *note, NSString *link, NSArray<NSDictionary *> *alternatives) {
+    NSMutableString *text = [NSMutableString stringWithString:note];
+    if (link) [text appendFormat:@"%@%@", text.length ? @"\n" : @"", link];
+    if (alternatives.count) [text appendString:@"\n\nAlternatives:"];
+    for (NSDictionary *option in alternatives) {
+        [text appendFormat:@"\n• %@: %@", option[@"title"], option[@"note"]];
+        if (option[@"install"]) [text appendFormat:@" (%@)", [option[@"install"] componentsJoinedByString:@", "]];
+        if (option[@"link"]) [text appendFormat:@" %@", option[@"link"]];
+    }
+    return text;
+}
+
 NSDictionary *SetupParsePlan(id payload, NSString *manager) {
     if (![payload isKindOfClass:NSDictionary.class] || ![payload[@"version"] isEqual:@2] ||
         ![payload[@"items"] isKindOfClass:NSArray.class] || ![payload[@"package_manager"] isKindOfClass:NSDictionary.class]) return nil;
@@ -190,7 +228,12 @@ NSDictionary *SetupParsePlan(id payload, NSString *manager) {
             }
         }
         NSString *key = [NSString stringWithFormat:@"%@:%@", kind, entry[@"name"]];
-        rows[key] = @{@"candidates": candidates, @"note": ShortText(entry[@"note"]) ?: @"", @"needsBuild": entry[@"needs_build"], @"status": entry[@"status"]};
+        NSString *note = ShortText(entry[@"note"]) ?: @"", *link = SafeLink(entry[@"link"]);
+        NSArray *alternatives = Alternatives(entry[@"alternatives"]);
+        NSMutableDictionary *row = [@{@"candidates": candidates, @"note": note, @"needsBuild": entry[@"needs_build"], @"status": entry[@"status"],
+                                      @"alternatives": alternatives, @"advice": AdviceText(note, link, alternatives)} mutableCopy];
+        if (link) row[@"link"] = link;
+        rows[key] = row;
     }
     return rows;
 }

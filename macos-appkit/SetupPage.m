@@ -298,7 +298,7 @@ static NSString *const LastSetupBackup = @"DevCloudLastSetupBackup";
         NSString *package = [plan[@"candidates"] firstObject];
         text = [plan[@"needsBuild"] boolValue] ? @"Manual setup · requires a source build" :
             (package ? [NSString stringWithFormat:@"%@%@", [plan[@"status"] isEqual:@"older"] ? @"Older version · " : @"", package] : @"Manual setup");
-        status.toolTip = plan[@"note"];
+        status.toolTip = plan[@"advice"] ?: plan[@"note"];
     } else if ([item[@"kind"] isEqual:@"brew"] && _environment.backend == SetupBackendMacPorts && ![self portsFor:item[@"name"]].count &&
                (_recommendations[@"notes"][item[@"name"]] || SetupPortNote(item[@"name"]))) {
         text = _recommendations[@"notes"][item[@"name"]] ?: SetupPortNote(item[@"name"]);
@@ -436,7 +436,8 @@ static NSString *const LastSetupBackup = @"DevCloudLastSetupBackup";
         [items addObject:entry];
     }
     NSMutableDictionary *planRequest = [@{@"target": @{@"architecture": arch, @"os_version": version, @"package_manager": manager,
-                                                        @"command_line_tools": @(env.commandLineTools)}, @"items": items, @"verify": @YES} mutableCopy];
+                                                        @"command_line_tools": @(env.commandLineTools)}, @"items": items, @"verify": @YES,
+                                        @"assistant": @YES} mutableCopy];
     NSDictionary *source = _backup[@"host"];
     NSString *sourceVersion = source[@"os_version"], *sourceArch = source[@"architecture"];
     if ([sourceVersion isKindOfClass:NSString.class] && [@[@"aarch64", @"x86_64"] containsObject:sourceArch ?: @""] &&
