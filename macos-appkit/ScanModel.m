@@ -1,3 +1,4 @@
+#import "TaskOutput.h"
 #import "ScanModel.h"
 #import <CoreServices/CoreServices.h>
 #import <ServiceManagement/ServiceManagement.h>
@@ -36,6 +37,7 @@ static const NSUInteger MaxScanOutputBytes = 64 * 1024 * 1024;
 @property(nonatomic, readwrite) BOOL notificationsEnabled;
 @property(nonatomic, strong) NSTask *activeTask;
 @property(nonatomic, strong) NSPipe *outputPipe;
+@property(nonatomic, strong) dispatch_source_t outputSource;
 @property(nonatomic, strong) NSPipe *progressPipe;
 @property(nonatomic, strong) NSMutableData *outputData;
 @property(nonatomic, strong) NSMutableData *progressData;
@@ -211,25 +213,9 @@ static void DevCloudFileEvent(ConstFSEventStreamRef stream, void *info, size_t c
     self.progressPipe = progress;
 
     __weak ScanModel *weakSelf = self;
-    __weak NSTask *weakTask = task;
-    output.fileHandleForReading.readabilityHandler = ^(NSFileHandle *handle) {
-        NSData *chunk = handle.availableData;
-        if (chunk.length == 0) { handle.readabilityHandler = nil; return; }
-        ScanModel *strongSelf = weakSelf;
-        BOOL tooLarge = NO;
-        @synchronized (strongSelf.outputData) {
-            tooLarge = chunk.length > MaxScanOutputBytes - strongSelf.outputData.length;
-            if (!tooLarge) [strongSelf.outputData appendData:chunk];
-        }
-        if (tooLarge) dispatch_async(dispatch_get_main_queue(), ^{
-            ScanModel *model = weakSelf;
-            NSTask *running = weakTask;
-            if (model.activeTask == running && running.isRunning && !model.outputTooLarge) {
-                model.outputTooLarge = YES;
-                [running terminate];
-            }
-        });
-    };
+    self.outputSource = WatchTaskOutput(output.fileHandleForReading, ^(NSData *chunk) {
+        [weakSelf appendScanOutput:chunk];
+    });
     progress.fileHandleForReading.readabilityHandler = ^(NSFileHandle *handle) {
         NSData *chunk = handle.availableData;
         if (chunk.length == 0) { handle.readabilityHandler = nil; return; }
@@ -246,6 +232,9 @@ static void DevCloudFileEvent(ConstFSEventStreamRef stream, void *info, size_t c
     };
     NSError *error = nil;
     if (![task launchAndReturnError:&error]) {
+        dispatch_source_cancel(self.outputSource);
+        self.outputSource = nil;
+        progress.fileHandleForReading.readabilityHandler = nil;
         self.activeTask = nil;
         self.scanning = NO;
         self.errorMessage = @"The scanner inside DevCloud couldn’t start. Reinstall the app, then try again.";
@@ -301,16 +290,23 @@ static void DevCloudFileEvent(ConstFSEventStreamRef stream, void *info, size_t c
     [self notify];
 }
 
+- (void)appendScanOutput:(NSData *)chunk {
+    if (self.outputTooLarge) return;
+    if (chunk.length > MaxScanOutputBytes - self.outputData.length) {
+        self.outputTooLarge = YES;
+        if (self.activeTask.isRunning) [self.activeTask terminate];
+        return;
+    }
+    [self.outputData appendData:chunk];
+}
+
 - (void)finishTask:(NSTask *)task fromMonitor:(BOOL)fromMonitor {
     NSFileHandle *outputHandle = self.outputPipe.fileHandleForReading;
     NSFileHandle *progressHandle = self.progressPipe.fileHandleForReading;
-    outputHandle.readabilityHandler = nil;
+    dispatch_source_cancel(self.outputSource);
+    self.outputSource = nil;
     progressHandle.readabilityHandler = nil;
-    NSData *outputTail = outputHandle.readDataToEndOfFile;
-    @synchronized (self.outputData) {
-        if (outputTail.length > MaxScanOutputBytes - self.outputData.length) self.outputTooLarge = YES;
-        else [self.outputData appendData:outputTail];
-    }
+    DrainTaskOutput(outputHandle, ^(NSData *chunk) { [self appendScanOutput:chunk]; });
 
     NSDictionary *envelope = nil;
     if (task.terminationStatus == 0) {

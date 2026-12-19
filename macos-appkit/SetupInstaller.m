@@ -1,5 +1,6 @@
 #import "SetupInstaller.h"
 #import "SetupFile.h"
+#import "TaskOutput.h"
 
 static NSError *Failure(NSString *message) {
     return [NSError errorWithDomain:@"DevCloudSetup" code:2 userInfo:@{NSLocalizedDescriptionKey: message}];
@@ -88,18 +89,21 @@ static NSError *Failure(NSString *message) {
     task.standardOutput = pipe;
     task.standardError = pipe;
     __weak SetupInstaller *weakSelf = self;
-    pipe.fileHandleForReading.readabilityHandler = ^(NSFileHandle *handle) {
-        NSData *data = handle.availableData;
-        dispatch_async(dispatch_get_main_queue(), ^{ [weakSelf receive:data]; });
-    };
+    NSFileHandle *reader = pipe.fileHandleForReading;
+    void (^receive)(NSData *) = ^(NSData *data) { [weakSelf receive:data]; };
+    dispatch_source_t output = WatchTaskOutput(reader, receive);
     task.terminationHandler = ^(NSTask *finished) {
         dispatch_async(dispatch_get_main_queue(), ^{
-            pipe.fileHandleForReading.readabilityHandler = nil;
-            [weakSelf receive:[pipe.fileHandleForReading readDataToEndOfFile]];
+            dispatch_source_cancel(output);
+            DrainTaskOutput(reader, receive);
             [weakSelf finishWithStatus:finished.terminationStatus];
         });
     };
-    if (![task launchAndReturnError:error]) { [self cleanUp]; return NO; }
+    if (![task launchAndReturnError:error]) {
+        dispatch_source_cancel(output);
+        [self cleanUp];
+        return NO;
+    }
     _task = task;
     _running = YES;
     [self changed];

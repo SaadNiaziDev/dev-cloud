@@ -61,6 +61,15 @@ int main(void) {
         Wait(installer);
         Check([installer stateFor:@"node"] == SetupItemFailed && [installer stateFor:@"git"] == SetupItemFailed, @"Unconfirmed entries are not reported as installed");
 
+        // A descendant may keep the output pipe open after brew exits.
+        setenv("DEVCLOUD_BREW_PATH", FakeBrew(directory, @"sleep 4 &\necho 'Using git'\nexit 0\n").UTF8String, 1);
+        installer = [[SetupInstaller alloc] initWithItems:items];
+        NSTimeInterval started = NSProcessInfo.processInfo.systemUptime;
+        Check([installer start:nil], @"Inherited pipe fixture starts");
+        Wait(installer);
+        Check(NSProcessInfo.processInfo.systemUptime - started < 3, @"Completion is independent of a descendant holding stdout");
+        Check([installer.log containsString:@"Using git"], @"Final buffered output is retained");
+
         // Cancelling stops the run.
         setenv("DEVCLOUD_BREW_PATH", FakeBrew(directory, @"echo 'Installing node'\nsleep 30\n").UTF8String, 1);
         installer = [[SetupInstaller alloc] initWithItems:items];
