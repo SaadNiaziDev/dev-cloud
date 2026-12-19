@@ -29,6 +29,10 @@ if [ -n "$NOTARY_PROFILE" ] && [ "$SIGN_IDENTITY" = "-" ]; then
     exit 1
 fi
 
+# Link only against macOS itself. A package manager's pkg-config (MacPorts, Homebrew) would
+# otherwise point the linker at its own sqlite3/iconv, which other Macs don't have.
+SDK="$(xcrun --show-sdk-path)"
+export SQLITE3_LIB_DIR="$SDK/usr/lib" SQLITE3_INCLUDE_DIR="$SDK/usr/include" LIBSQLITE3_SYS_USE_PKG_CONFIG=0 PKG_CONFIG=/usr/bin/false
 cargo build --release --locked --target aarch64-apple-darwin --bin devcloud-agent
 cargo build --release --locked --target x86_64-apple-darwin --bin devcloud-agent
 rm -rf "$APP_DIR"
@@ -76,6 +80,15 @@ PLIST
 
 # Compiler-generated local symbol hashes are not part of the shipped interface.
 strip -x "$CONTENTS_DIR/MacOS/DevCloud" "$CONTENTS_DIR/Helpers/devcloud-agent"
+# Refuse to package anything that loads a library outside macOS: it would crash on other Macs.
+for binary in "$CONTENTS_DIR/MacOS/DevCloud" "$CONTENTS_DIR/Helpers/devcloud-agent"; do
+    foreign="$(otool -L "$binary" | tail -n +2 | awk '{print $1}' | grep -vE '^(/usr/lib/|/System/Library/)' || true)"
+    if [ -n "$foreign" ]; then
+        echo "$(basename "$binary") links libraries outside macOS:" >&2
+        echo "$foreign" >&2
+        exit 1
+    fi
+done
 printf 'APPL????' > "$CONTENTS_DIR/PkgInfo"
 SIGN_ARGS=(--force --options runtime --sign "$SIGN_IDENTITY")
 if [ "$SIGN_IDENTITY" != "-" ]; then SIGN_ARGS+=(--timestamp); fi
