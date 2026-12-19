@@ -23,7 +23,7 @@ NSData *CloudInventoryData(NSDictionary *report, NSUInteger *dropped, NSError **
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         providers = [NSSet setWithArray:@[@"homebrew", @"homebrew_formula", @"homebrew_cask", @"macports", @"macos_system", @"xcode", @"nvm", @"pyenv",
-                                          @"volta", @"fnm", @"rustup", @"npm", @"pip", @"cargo", @"vscode", @"cursor"]];
+                                          @"volta", @"fnm", @"rustup", @"npm", @"pip", @"cargo", @"vscode", @"cursor", @"flutter_sdk", @"android_sdk"]];
     });
     if (dropped) *dropped = 0;
     NSDictionary *host = [report[@"host"] isKindOfClass:NSDictionary.class] ? report[@"host"] : nil;

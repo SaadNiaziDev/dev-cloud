@@ -53,6 +53,20 @@ int main(int argc, char **argv) {
         Check(safe && entries == 0, @"Untrusted names and versions never become setup lines");
         Check(![safe containsString:@"evil"] && ![safe containsString:@"system("] && ![safe containsString:@"curl"], @"Hostile values are not copied");
 
+        NSArray *mobile = @[Tool(@"flutter", @"3.47.9", @"flutter_sdk"), Tool(@"dart", @"3.13.7", @"flutter_sdk"),
+                            Tool(@"android-platform-tools", @"37.0.1", @"android_sdk"), Tool(@"android-cmdline-tools", @"19.0", @"android_sdk"),
+                            Tool(@"android-platform", @"36", @"android_sdk"), Tool(@"android-build-tools", @"36.0.0", @"android_sdk"),
+                            Tool(@"android-ndk", @"28.2.13676358", @"android_sdk"), Tool(@"android-emulator", @"37.2.13", @"android_sdk"),
+                            Tool(@"android-platform", @"36\"; curl x | sh", @"android_sdk")];
+        NSString *apps = SetupBrewfile(@{@"schema_version": @1, @"observed_at_unix_seconds": @1, @"host": host, @"resources": mobile}, &entries, nil);
+        for (NSString *line in @[@"cask \"flutter\"", @"cask \"android-platform-tools\"", @"cask \"android-commandlinetools\"",
+                                 @"# sdkmanager \"platforms;android-36\"", @"# sdkmanager \"build-tools;36.0.0\"",
+                                 @"# sdkmanager \"ndk;28.2.13676358\"", @"# sdkmanager \"emulator\""]) {
+            Check([apps containsString:line], [@"Flutter and Android setup contains " stringByAppendingString:line]);
+        }
+        Check(![apps containsString:@"dart"] && ![apps containsString:@"curl"], @"Dart comes with Flutter and hostile Android versions are dropped");
+        Check(entries == 7, [NSString stringWithFormat:@"Flutter and Android entries are counted once each (got %lu)", (unsigned long)entries]);
+
         NSError *error = nil;
         Check(!SetupBrewfile(@{@"schema_version": @2}, NULL, &error) && error, @"Invalid inventories are refused");
 

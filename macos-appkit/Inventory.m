@@ -10,6 +10,7 @@ NSString *ProviderName(NSString *provider) {
         @"homebrew_formula": @"Homebrew", @"homebrew_cask": @"Homebrew Cask", @"macos_system": @"macOS",
         @"xcode": @"Xcode", @"nvm": @"nvm", @"pyenv": @"pyenv", @"volta": @"Volta", @"fnm": @"fnm",
         @"vscode": @"VS Code", @"cursor": @"Cursor", @"application_bundle": @"Application", @"path": @"PATH",
+        @"macports": @"MacPorts", @"flutter_sdk": @"Flutter SDK", @"android_sdk": @"Android SDK",
     };
     return names[provider] ?: provider;
 }

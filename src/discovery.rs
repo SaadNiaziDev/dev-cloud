@@ -40,6 +40,15 @@ const TOOLS: &[(&str, &str, &str)] = &[
     ("cmake", "CMake", "tool"),
     ("ninja", "Ninja", "tool"),
     ("make", "Make", "tool"),
+    ("flutter", "Flutter", "runtime"),
+    ("dart", "Dart", "runtime"),
+    ("ruby", "Ruby", "runtime"),
+    ("pod", "CocoaPods", "package_manager"),
+    ("gradle", "Gradle", "tool"),
+    ("mvn", "Maven", "tool"),
+    ("kotlin", "Kotlin", "runtime"),
+    ("deno", "Deno", "runtime"),
+    ("php", "PHP", "runtime"),
 ];
 
 #[cfg(target_os = "windows")]
@@ -236,10 +245,10 @@ where
             &mut report.warnings,
         );
     }
-    let macports = paths
+    let (macports, macports_dependencies) = paths
         .macports_prefix
         .as_deref()
-        .map_or_else(BTreeMap::new, |prefix| {
+        .map_or_else(Default::default, |prefix| {
             macports_inventory(prefix, &mut found, &mut report.warnings)
         });
     progress(ScanProgress {
@@ -249,6 +258,7 @@ where
     });
     if let Some(home) = &paths.home {
         managed_versions(home, include_paths, &mut found, &mut report.warnings);
+        android_sdk(home, include_paths, &mut found, &mut report.warnings);
         extensions(home, include_paths, &mut found, &mut report.warnings);
     }
     let mut seen_commands = BTreeSet::new();
@@ -296,10 +306,15 @@ where
                     .and_then(|home| managed_origin(&resolved, home));
                 let xcode_version = xcode_origin(&resolved);
                 let xcode_provider = xcode_version.as_ref().map(|_| "xcode");
+                let port = macports_dependencies.get(&resolved);
+                let (sdk_provider, sdk_version) = sdk_origin(&resolved, name).unwrap_or_default();
                 let provider = brew_provider
                     .or(manager_provider)
                     .or(xcode_provider)
+                    .or(port.map(|_| "macports"))
+                    .or(sdk_provider)
                     .or_else(|| system_origin(&resolved));
+                let package_id = package_id.or_else(|| port.map(|(name, _)| name.clone()));
                 let id = identity(&resolved);
                 let key = (canonical(name).to_string(), id.clone());
                 if let Some(existing) = found.get_mut(&key) {
@@ -310,13 +325,18 @@ where
                 let version = match name {
                     "npm" | "pnpm" | "yarn" => node_package_version(&resolved, name),
                     "pip3" => pip_version(&resolved),
-                    _ => xcode_version.clone(),
+                    _ => xcode_version
+                        .clone()
+                        .or_else(|| port.map(|(_, version)| version.clone()))
+                        .or(sdk_version),
                 };
                 let mut evidence = vec!["executable present on PATH".into()];
                 if manager_provider.is_some() {
                     evidence.push("executable in version manager directory".into());
                 }
-                if version.is_some() {
+                if port.is_some() {
+                    evidence.push("installed by a MacPorts package".into());
+                } else if version.is_some() {
                     evidence.push(format!("{name} package metadata"));
                 }
                 let resource = Resource {
@@ -349,21 +369,25 @@ where
     report
 }
 
+/// Command path to (tool or port name, instance or version).
+#[cfg(target_os = "macos")]
+type PortCommands = BTreeMap<PathBuf, (String, String)>;
+
 #[cfg(target_os = "macos")]
 fn macports_inventory(
     prefix: &Path,
     found: &mut BTreeMap<(String, String), Resource>,
     warnings: &mut Vec<String>,
-) -> BTreeMap<PathBuf, (String, String)> {
+) -> (PortCommands, PortCommands) {
     use rusqlite::{Connection, OpenFlags};
 
     let registry = prefix.join("var/macports/registry/registry.db");
     match fs::symlink_metadata(&registry) {
         Ok(metadata) if metadata.is_file() => {}
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return BTreeMap::new(),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Default::default(),
         _ => {
             warnings.push("Unable to read MacPorts registry".into());
-            return BTreeMap::new();
+            return Default::default();
         }
     }
     let read = || -> rusqlite::Result<_> {
@@ -383,15 +407,22 @@ fn macports_inventory(
                 ))
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
+        // Commands from every installed port, so a dependency such as cmake is still attributed.
         let mut statement = registry.prepare(
-            "SELECT f.id, f.actual_path FROM files f JOIN ports p ON f.id = p.id \
-             WHERE p.state = 'installed' AND p.requested = 1 AND f.active = 1 \
+            "SELECT f.id, f.actual_path, p.name, p.version, p.requested FROM files f \
+             JOIN ports p ON f.id = p.id WHERE p.state = 'installed' AND f.active = 1 \
              AND f.actual_path LIKE ?1 LIMIT 10001",
         )?;
         let pattern = format!("{}/bin/%", prefix.display());
         let files = statement
             .query_map([pattern], |row| {
-                Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, i64>(4)? == 1,
+                ))
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         Ok((ports, files))
@@ -400,7 +431,7 @@ fn macports_inventory(
         Ok(rows) => rows,
         Err(_) => {
             warnings.push("Unable to read MacPorts registry".into());
-            return BTreeMap::new();
+            return Default::default();
         }
     };
     if ports.len() > 5000 || files.len() > 10000 {
@@ -438,15 +469,177 @@ fn macports_inventory(
         found.insert(key, resource);
     }
     let prefix = fs::canonicalize(prefix).unwrap_or_else(|_| prefix.to_owned());
-    files
-        .into_iter()
-        .take(10000)
-        .filter_map(|(id, path)| {
-            let path = fs::canonicalize(path).ok()?;
-            path.starts_with(&prefix)
-                .then_some((path, packages.get(&id)?.clone()))
-        })
-        .collect()
+    let mut requested = BTreeMap::new();
+    let mut dependencies = BTreeMap::new();
+    for (id, path, name, version, is_requested) in files.into_iter().take(10000) {
+        let Ok(path) = fs::canonicalize(path) else {
+            continue;
+        };
+        if !path.starts_with(&prefix) {
+            continue;
+        }
+        if is_requested {
+            if let Some(key) = packages.get(&id) {
+                requested.insert(path, key.clone());
+            }
+        } else if let (Some(name), Some(version)) = (port_name(&name), clean_version(&version)) {
+            dependencies.insert(path, (name, version));
+        }
+    }
+    (requested, dependencies)
+}
+
+#[cfg(target_os = "macos")]
+fn port_name(name: &str) -> Option<String> {
+    (!name.is_empty()
+        && name.len() <= 110
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b".-_+".contains(&b)))
+    .then(|| name.to_ascii_lowercase())
+}
+
+/// A version string from metadata, or None when it does not look like one.
+#[cfg(target_os = "macos")]
+fn clean_version(value: &str) -> Option<String> {
+    let value = value.trim();
+    (value.len() <= 40
+        && value.starts_with(|c: char| c.is_ascii_digit())
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b".+-_".contains(&b)))
+    .then(|| value.to_owned())
+}
+
+/// Flutter and Dart come as SDK folders. Their versions are in files beside the command,
+/// so nothing is run. Dart inside Flutter belongs to that Flutter SDK.
+#[cfg(target_os = "macos")]
+fn sdk_origin(executable: &Path, name: &str) -> Option<(Option<&'static str>, Option<String>)> {
+    if !matches!(name, "flutter" | "dart") {
+        return None;
+    }
+    let bin = executable.parent()?;
+    if bin.file_name()? != "bin" {
+        return None;
+    }
+    let root = bin.parent()?;
+    let small = |path: PathBuf| {
+        crate::safe_file::read_bounded_regular(&path, 64 * 1024)
+            .ok()
+            .flatten()
+            .and_then(|bytes| String::from_utf8(bytes).ok())
+    };
+    let flutter_version = || {
+        small(root.join("bin/cache/flutter.version.json"))
+            .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+            .and_then(|value| value["frameworkVersion"].as_str().and_then(clean_version))
+            .or_else(|| small(root.join("version")).and_then(|text| clean_version(&text)))
+    };
+    let is_flutter = root.join("bin/internal").is_dir() || root.join("packages/flutter").is_dir();
+    match name {
+        "flutter" if is_flutter => Some((Some("flutter_sdk"), flutter_version())),
+        "dart" if is_flutter => Some((
+            Some("flutter_sdk"),
+            small(root.join("bin/cache/dart-sdk/version")).and_then(|text| clean_version(&text)),
+        )),
+        "dart" => Some((
+            None,
+            small(root.join("version")).and_then(|text| clean_version(&text)),
+        )),
+        _ => None,
+    }
+}
+
+/// Android SDK components from the standard SDK folder. Versions come from the folder names
+/// and each component's source.properties; sdkmanager is never run.
+#[cfg(target_os = "macos")]
+fn android_sdk(
+    home: &Path,
+    include_paths: bool,
+    found: &mut BTreeMap<(String, String), Resource>,
+    warnings: &mut Vec<String>,
+) {
+    let root = home.join("Library/Android/sdk");
+    if !root.is_dir() {
+        return;
+    }
+    let revision = |dir: &Path| {
+        crate::safe_file::read_bounded_regular(&dir.join("source.properties"), 64 * 1024)
+            .ok()
+            .flatten()
+            .and_then(|bytes| String::from_utf8(bytes).ok())
+            .and_then(|text| {
+                text.lines()
+                    .find_map(|line| line.strip_prefix("Pkg.Revision="))
+                    .and_then(clean_version)
+            })
+    };
+    let mut add = |id: &str, label: &str, version: Option<String>, path: &Path| {
+        let instance = identity(path);
+        found.insert(
+            (id.to_owned(), instance.clone()),
+            Resource {
+                canonical_tool_id: id.into(),
+                display_name: label.into(),
+                kind: "sdk".into(),
+                version,
+                installation_provider: Some("android_sdk".into()),
+                provider_package_id: None,
+                installation_instance_id: instance,
+                discovery_adapter: "android_sdk".into(),
+                evidence: vec!["Android SDK component folder".into()],
+                path_status: None,
+                installation_path: path_value(path, include_paths),
+            },
+        );
+    };
+    for (folder, id, label) in [
+        (
+            "platform-tools",
+            "android-platform-tools",
+            "Android Platform Tools",
+        ),
+        ("emulator", "android-emulator", "Android Emulator"),
+    ] {
+        let dir = root.join(folder);
+        if dir.is_dir() {
+            add(id, label, revision(&dir), &dir);
+        }
+    }
+    for dir in entries(&root.join("cmdline-tools"), warnings, "Android SDK") {
+        if dir.is_dir() {
+            add(
+                "android-cmdline-tools",
+                "Android Command-line Tools",
+                revision(&dir),
+                &dir,
+            );
+        }
+    }
+    for (folder, id, label) in [
+        ("build-tools", "android-build-tools", "Android Build Tools"),
+        ("ndk", "android-ndk", "Android NDK"),
+    ] {
+        for dir in entries(&root.join(folder), warnings, "Android SDK") {
+            let version = dir
+                .file_name()
+                .and_then(|n| n.to_str())
+                .and_then(clean_version);
+            if dir.is_dir() && version.is_some() {
+                add(id, label, version, &dir);
+            }
+        }
+    }
+    for dir in entries(&root.join("platforms"), warnings, "Android SDK") {
+        let level = dir
+            .file_name()
+            .and_then(|n| n.to_str())
+            .and_then(|n| n.strip_prefix("android-"))
+            .and_then(clean_version);
+        if dir.is_dir() && level.is_some() {
+            add("android-platform", "Android Platform", level, &dir);
+        }
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -471,6 +664,12 @@ fn macports_tool(name: &str) -> &str {
     }
     if name.starts_with("mariadb-") {
         return "mariadb";
+    }
+    if name
+        .strip_prefix("npm")
+        .is_some_and(|v| !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit()))
+    {
+        return "npm";
     }
     if name.starts_with("py") && name.ends_with("-awscli2") {
         return "awscli";

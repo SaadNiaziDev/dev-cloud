@@ -573,3 +573,143 @@ fn help_points_to_the_desktop_application() {
     assert!(text.contains("DevCloud.app"));
     assert!(text.contains("macOS"));
 }
+
+#[test]
+fn flutter_and_dart_versions_come_from_sdk_files_without_running_them() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let mut paths = paths(root);
+    let sdk = root.join("home/development/flutter");
+    fs::create_dir_all(sdk.join("bin/internal")).unwrap();
+    fs::create_dir_all(sdk.join("bin/cache/dart-sdk")).unwrap();
+    for name in ["flutter", "dart"] {
+        let command = sdk.join("bin").join(name);
+        fs::write(&command, "#!/bin/sh\nexit 99\n").unwrap();
+        fs::set_permissions(&command, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    fs::write(
+        sdk.join("bin/cache/flutter.version.json"),
+        r#"{"frameworkVersion":"3.47.9","channel":"stable"}"#,
+    )
+    .unwrap();
+    fs::write(sdk.join("bin/cache/dart-sdk/version"), "3.13.7\n").unwrap();
+    paths.path = vec![sdk.join("bin")];
+    let report = scan(&paths, false);
+    let find = |id: &str| {
+        report
+            .resources
+            .iter()
+            .find(|item| item.canonical_tool_id == id)
+            .unwrap_or_else(|| panic!("{id} missing"))
+    };
+    assert_eq!(find("flutter").version.as_deref(), Some("3.47.9"));
+    assert_eq!(find("dart").version.as_deref(), Some("3.13.7"));
+    assert_eq!(
+        find("flutter").installation_provider.as_deref(),
+        Some("flutter_sdk")
+    );
+    assert_eq!(
+        find("dart").installation_provider.as_deref(),
+        Some("flutter_sdk")
+    );
+}
+
+#[test]
+fn android_sdk_components_are_listed_from_folders() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let sdk = root.join("home/Library/Android/sdk");
+    for dir in [
+        "platform-tools",
+        "cmdline-tools/latest",
+        "build-tools/36.0.0",
+        "build-tools/not a version",
+        "platforms/android-36",
+        "ndk/28.2.13676358",
+    ] {
+        fs::create_dir_all(sdk.join(dir)).unwrap();
+    }
+    fs::write(
+        sdk.join("platform-tools/source.properties"),
+        "Pkg.Revision=37.0.1\n",
+    )
+    .unwrap();
+    fs::write(
+        sdk.join("cmdline-tools/latest/source.properties"),
+        "Pkg.Revision=19.0\n",
+    )
+    .unwrap();
+    let report = scan(&paths(root), false);
+    let mut android: Vec<_> = report
+        .resources
+        .iter()
+        .filter(|item| item.installation_provider.as_deref() == Some("android_sdk"))
+        .map(|item| (item.canonical_tool_id.as_str(), item.version.as_deref()))
+        .collect();
+    android.sort();
+    assert_eq!(
+        android,
+        vec![
+            ("android-build-tools", Some("36.0.0")),
+            ("android-cmdline-tools", Some("19.0")),
+            ("android-ndk", Some("28.2.13676358")),
+            ("android-platform", Some("36")),
+            ("android-platform-tools", Some("37.0.1")),
+        ]
+    );
+}
+
+#[test]
+fn macports_dependency_commands_and_versioned_npm_are_attributed() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let mut paths = paths(root);
+    let prefix = paths.macports_prefix.clone().unwrap();
+    let registry = prefix.join("var/macports/registry");
+    let bin = prefix.join("bin");
+    fs::create_dir_all(&registry).unwrap();
+    fs::create_dir_all(&bin).unwrap();
+    for name in ["cmake", "npm"] {
+        fs::write(bin.join(name), "do not execute").unwrap();
+        fs::set_permissions(bin.join(name), fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    paths.path = vec![bin.clone()];
+    let db = rusqlite::Connection::open(registry.join("registry.db")).unwrap();
+    db.execute_batch(
+        "CREATE TABLE ports (id INTEGER PRIMARY KEY, name TEXT, version TEXT, state TEXT, requested INTEGER);
+        CREATE TABLE files (id INTEGER, actual_path TEXT, active INTEGER);
+        INSERT INTO ports VALUES (1, 'cmake', '3.31.12', 'installed', 0), (2, 'npm11', '11.21.0', 'installed', 1);",
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO files VALUES (1, ?1, 1)",
+        [bin.join("cmake").to_str().unwrap()],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO files VALUES (2, ?1, 1)",
+        [bin.join("npm").to_str().unwrap()],
+    )
+    .unwrap();
+    let report = scan(&paths, false);
+    let cmake: Vec<_> = report
+        .resources
+        .iter()
+        .filter(|r| r.canonical_tool_id == "cmake")
+        .collect();
+    assert_eq!(cmake.len(), 1);
+    assert_eq!(cmake[0].installation_provider.as_deref(), Some("macports"));
+    assert_eq!(cmake[0].version.as_deref(), Some("3.31.12"));
+    assert_eq!(cmake[0].provider_package_id.as_deref(), Some("cmake"));
+    let npm: Vec<_> = report
+        .resources
+        .iter()
+        .filter(|r| r.canonical_tool_id == "npm")
+        .collect();
+    assert_eq!(npm.len(), 1, "npm11 and its command are one installation");
+    assert!(npm[0].path_status.is_some());
+}

@@ -36,6 +36,16 @@ static NSString *ManagerStep(NSString *tool, NSString *provider, id version) {
     return nil;
 }
 
+// Android SDK parts other than the command-line tools install with sdkmanager, which the user runs.
+static NSString *AndroidStep(NSString *tool, id version) {
+    if ([tool isEqual:@"android-emulator"]) return @"sdkmanager \"emulator\"";
+    if (!Full(version, VersionPattern)) return nil;
+    if ([tool isEqual:@"android-platform"]) return [NSString stringWithFormat:@"sdkmanager \"platforms;android-%@\"", version];
+    if ([tool isEqual:@"android-build-tools"]) return [NSString stringWithFormat:@"sdkmanager \"build-tools;%@\"", version];
+    if ([tool isEqual:@"android-ndk"]) return [NSString stringWithFormat:@"sdkmanager \"ndk;%@\"", version];
+    return nil;
+}
+
 static NSArray<NSString *> *Kinds(void) { return @[@"brew", @"cask", @"vscode", @"step", @"cursor"]; }
 
 static NSDictionary *Item(NSString *kind, NSString *name, NSString *line) {
@@ -78,6 +88,17 @@ static NSArray<NSDictionary *> *Collect(NSDictionary *validated, BOOL *commandLi
             add(@"cask", @"visual-studio-code", @"cask \"visual-studio-code\"", version);
         } else if ([tool isEqual:@"cursor"] && ![provider isEqual:@"homebrew_formula"]) {
             add(@"cask", @"cursor", @"cask \"cursor\"", version);
+        } else if ([provider isEqual:@"flutter_sdk"]) {
+            // Dart comes with Flutter.
+            if ([tool isEqual:@"flutter"]) add(@"cask", @"flutter", @"cask \"flutter\"", version);
+        } else if ([provider isEqual:@"android_sdk"]) {
+            if ([tool isEqual:@"android-platform-tools"]) {
+                add(@"cask", @"android-platform-tools", @"cask \"android-platform-tools\"", version);
+            } else {
+                add(@"cask", @"android-commandlinetools", @"cask \"android-commandlinetools\"", nil);
+                NSString *step = AndroidStep(tool, version);
+                if (step) add(@"step", step, [@"# " stringByAppendingString:step], version);
+            }
         } else if ([@[@"homebrew_formula", @"homebrew", @"macports"] containsObject:provider]) {
             NSString *formula = Formula(tool, version);
             if (formula) add(@"brew", formula, [NSString stringWithFormat:@"brew \"%@\"", formula], version);
